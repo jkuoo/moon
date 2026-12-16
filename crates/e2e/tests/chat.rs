@@ -219,6 +219,34 @@ fn health_503_fails_the_prompt_and_agent_stays_usable() {
 }
 
 #[test]
+fn no_reasoning_effort_is_sent_when_no_levels_are_configured() {
+    let mut fx = Fixture::start_with(|config| config.reasoning_levels = Some(Vec::new()), &[]);
+    let offered: Vec<&str> =
+        fx.config_options.as_array().unwrap().iter().filter_map(|o| o["category"].as_str()).collect();
+    assert_eq!(offered, ["model", "mode"], "options: {}", fx.config_options);
+    fx.set_option("thought_level", "low").expect_err("there are no levels to choose");
+    fx.mock.push(say("ok"));
+
+    fx.prompt("hi");
+
+    let request = fx.mock.request(0);
+    assert!(request.get("reasoning_effort").is_none(), "reasoning_effort was sent: {request}");
+}
+
+#[test]
+fn a_single_minimal_level_is_the_default_and_sent_as_off() {
+    let mut fx = Fixture::start_with(|config| config.reasoning_levels = Some(vec!["minimal".to_string()]), &[]);
+    let thought = option_by_category(&fx.config_options, "thought_level");
+    assert_eq!(thought["currentValue"], "minimal", "thought option: {thought}");
+    assert_eq!(option_values(thought), ["minimal"]);
+    fx.mock.push(say("ok"));
+
+    fx.prompt("hi");
+
+    assert_eq!(fx.mock.request(0)["reasoning_effort"], "off");
+}
+
+#[test]
 fn minimal_thought_level_is_sent_as_off() {
     let mut fx = Fixture::start();
     fx.set_option("thought_level", "minimal").expect("set thought_level");

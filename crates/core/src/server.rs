@@ -74,6 +74,8 @@ pub struct Status {
     pub context_window: u64,
     /// `provider.context_window` as configured; it takes effect at the next start.
     pub configured_context_window: u64,
+    /// `provider.model` as configured: the name to show while no server says one.
+    pub configured_model: String,
     pub gpu: Option<Gpu>,
     pub server_ram_mb: Option<u64>,
     pub uptime_secs: Option<u64>,
@@ -657,6 +659,7 @@ pub fn status_from(cfg: &Config, processes: &[(u32, u64)], gpu: Option<Gpu>, pro
         base_url: cfg.provider.base_url.clone(),
         context_window: served_context.unwrap_or(cfg.provider.context_window),
         configured_context_window: cfg.provider.context_window,
+        configured_model: cfg.provider.model.clone(),
         gpu,
         server_ram_mb: running.then_some(ram_kb / 1024),
         uptime_secs,
@@ -797,10 +800,10 @@ pub fn start(cfg: &Config) -> Result<Started> {
     }
     let s = &cfg.server;
     if !Path::new(&s.exe).is_file() {
-        bail!("llama-server was not found at {}", s.exe);
+        bail!("llama-server was not found at {}. Choose the server program on the Local model page.", s.exe);
     }
     if !Path::new(&s.model_path).is_file() {
-        bail!("the model file was not found at {}", s.model_path);
+        bail!("the model file was not found at {}. Choose a model on the Local model page.", s.model_path);
     }
     for bad in ["-ngl", "--n-gpu-layers", "-ot", "--override-tensor"] {
         if s.extra_args.iter().any(|a| a == bad) {
@@ -1745,6 +1748,7 @@ mod tests {
             base_url: "http://127.0.0.1:8080/v1".into(),
             context_window: 65536,
             configured_context_window: 32768,
+            configured_model: "tiny".into(),
             gpu: None,
             server_ram_mb: Some(1),
             uptime_secs: None,
@@ -1762,6 +1766,7 @@ mod tests {
         assert_eq!(json["state"], "not_answering");
         assert_eq!(json["tracked"], true);
         assert_eq!(json["configured_context_window"], 32768);
+        assert_eq!(json["configured_model"], "tiny");
         let names = [State::Stopped, State::Loading, State::Ready, State::NotAnswering, State::Foreign, State::Remote]
             .map(|s| serde_json::to_value(s).unwrap());
         assert_eq!(names, ["stopped", "loading", "ready", "not_answering", "foreign", "remote"]);

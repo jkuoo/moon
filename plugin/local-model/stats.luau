@@ -27,7 +27,7 @@ return function(zeron: any, llamactl: any, server: any)
 			return {
 				kind = "outdated",
 				title = "llamactl needs updating",
-				body = "The llamactl on this PC is an older one with no stats command. Run scripts\\install.ps1 in the RustHarness folder, then open this card again.",
+				body = "The llamactl on this PC is an older one with no stats command. Install this app again (or, when building it yourself, run scripts\\install.ps1), then open this card again.",
 			}
 		end
 		return { kind = "failed", title = "llamactl stats failed", body = said or "llamactl stats printed JSON with no readings in it." }

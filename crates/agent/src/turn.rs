@@ -355,8 +355,8 @@ impl Turn<'_> {
         effort: &str,
         on_delta: &mut (dyn FnMut(Delta<'_>) + Send),
     ) -> Result<Completion, LlmError> {
-        if self.send_effort {
-            body["reasoning_effort"] = json!(llm::effort_value(&self.cfg.provider, effort));
+        if let Some(value) = llm::effort_to_send(&self.cfg.provider, effort).filter(|_| self.send_effort) {
+            body["reasoning_effort"] = json!(value);
         }
         let http = &self.app.http;
         let provider = &self.cfg.provider;
@@ -562,7 +562,9 @@ impl Turn<'_> {
             "max_tokens": 2500,
         });
         let mut quiet = |_: Delta<'_>| {};
-        let summary = match self.chat(body, "minimal", &mut quiet).await {
+        // The lowest level the settings offer: a summary needs no long thinking.
+        let lowest = self.cfg.provider.reasoning_levels.first().cloned().unwrap_or_default();
+        let summary = match self.chat(body, &lowest, &mut quiet).await {
             Ok(reply) if !reply.content.trim().is_empty() => reply.content,
             Err(LlmError::Cancelled) => return Err(LlmError::Cancelled),
             _ => format!(

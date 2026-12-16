@@ -2,7 +2,9 @@
 //! and starting/stopping the local model server.
 
 pub mod config;
+pub mod gguf;
 pub mod server;
+pub mod setup;
 pub mod stats;
 pub mod usage;
 

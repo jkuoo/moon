@@ -82,6 +82,7 @@ return function(llamactl: any)
 	local log_kind = ui.state("local_model.log_kind", "idle")
 	local log_trouble = ui.state("local_model.log_trouble", "")
 	local log_busy = ui.state("local_model.log_busy", false)
+	local unset = ui.state("local_model.unset", false)
 
 	if acting:peek() ~= "" then
 		acting:set("")
@@ -292,8 +293,22 @@ return function(llamactl: any)
 		return acting:get()
 	end
 
+	-- Set from llamactl setup: the server program or model isn't chosen yet, so it can't start.
+	function M.set_unset(value: boolean)
+		if unset:peek() ~= value then
+			unset:set(value)
+		end
+	end
+
+	function M.unset(): boolean
+		return unset:get() == true
+	end
+
 	function M.may(verb: string): boolean
 		local phase = M.phase()
+		if verb ~= "stop" and M.unset() and phase ~= "running" and phase ~= "loading" then
+			return false
+		end
 		if phase == "unknown" then
 			return M.trouble() ~= nil
 		elseif verb == "start" then
@@ -346,6 +361,9 @@ return function(llamactl: any)
 
 	function M.word(): string
 		local phase = M.phase()
+		if M.unset() and (phase == "stopped" or (phase == "unknown" and M.trouble() == nil)) then
+			return "Not set up"
+		end
 		if phase == "unknown" then
 			return if M.trouble() then "Unknown" else "Checking…"
 		end

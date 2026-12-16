@@ -162,7 +162,8 @@ return function(zeron: any)
 		return L
 	end
 
-	local reads, writes = lane(), lane()
+	-- The file dialog waits for the person, so it has a lane of its own.
+	local reads, writes, dialogs = lane(), lane(), lane()
 
 	function M.read(args: { string }, timeout: number, done: (answer: Answer) -> ())
 		reads.add(args, timeout, done)
@@ -172,9 +173,14 @@ return function(zeron: any)
 		writes.add(args, timeout, done)
 	end
 
+	function M.dialog(args: { string }, timeout: number, done: (answer: Answer) -> ())
+		dialogs.add(args, timeout, done)
+	end
+
 	function M.reap()
 		reads.reap()
 		writes.reap()
+		dialogs.reap()
 	end
 
 	function M.await(args: { string }, timeout: number): Answer

@@ -4,17 +4,18 @@ local CONFIG_TIMEOUT = 20
 local RETRIES = 3
 local MAX_SHOWN = 100
 
-type Setting = { id: string, key: string, kind: "text" | "number" | "switch", secret: boolean? }
+-- `default` is the manifest's default: a setting still at it was never changed here.
+type Setting = { id: string, key: string, kind: "text" | "number" | "switch", secret: boolean?, default: any }
 type Status = { badge: string?, tone: string?, text: string? }
 
 local SETTINGS: { Setting } = {
-	{ id = "name", key = "provider.name", kind = "text" },
-	{ id = "base_url", key = "provider.base_url", kind = "text" },
-	{ id = "api_key", key = "provider.api_key", kind = "text", secret = true },
-	{ id = "model", key = "provider.model", kind = "text" },
-	{ id = "context_window", key = "provider.context_window", kind = "number" },
-	{ id = "max_output_tokens", key = "provider.max_output_tokens", kind = "number" },
-	{ id = "autostart", key = "server.autostart", kind = "switch" },
+	{ id = "name", key = "provider.name", kind = "text", default = "local" },
+	{ id = "base_url", key = "provider.base_url", kind = "text", default = "http://127.0.0.1:8080/v1" },
+	{ id = "api_key", key = "provider.api_key", kind = "text", secret = true, default = "none" },
+	{ id = "model", key = "provider.model", kind = "text", default = "qwen4" },
+	{ id = "context_window", key = "provider.context_window", kind = "number", default = 65536 },
+	{ id = "max_output_tokens", key = "provider.max_output_tokens", kind = "number", default = 16384 },
+	{ id = "autostart", key = "server.autostart", kind = "switch", default = true },
 }
 
 local EMPTY: Status = { badge = "Empty", tone = "warning", text = "Nothing to hand to llamactl, so it keeps the value it had." }
@@ -82,7 +83,7 @@ local function brief(text: string): string
 	return string.sub(text, 1, at) .. "…"
 end
 
-local function differs(setting: Setting, held: string): Status
+local function differs(setting: Setting, held: string, untouched: boolean): Status
 	local has: string
 	if setting.secret then
 		has = "a different key"
@@ -92,6 +93,11 @@ local function differs(setting: Setting, held: string): Status
 		has = "nothing here"
 	else
 		has = brief(held)
+	end
+	if untouched and not setting.secret then
+		-- Never changed here, so the config file's value (often chosen by setup on the
+		-- Local model page) is simply the one in use.
+		return { badge = "In use", tone = "neutral", text = `In use: {has}, from the config file. The Local model page sets it. Change this setting to replace it.` }
 	end
 	return { badge = "Differs", tone = "warning", text = `The config file has {has}. Change this setting to replace it.` }
 end
@@ -203,7 +209,7 @@ return function(zeron: any, llamactl: any)
 			if held == said then
 				settled(setting)
 			else
-				show(setting, "differs", differs(setting, held))
+				show(setting, "differs", differs(setting, held, said == worded(setting, setting.default)))
 			end
 		end)
 	end
@@ -228,6 +234,17 @@ return function(zeron: any, llamactl: any)
 			settled(most)
 		end
 	end)
+
+	-- After setup has written the config file: compare every setting again.
+	function M.recheck()
+		for _, setting in SETTINGS do
+			local value = seen[setting.id]
+			if value ~= nil then
+				unreached[setting.id] = nil
+				compare(setting, value)
+			end
+		end
+	end
 
 	function M.retry()
 		for _, setting in SETTINGS do

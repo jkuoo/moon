@@ -74,6 +74,66 @@ pub fn llamactl_stats(home: &Path) -> Value {
         .unwrap_or_else(|e| panic!("`llamactl stats --json` did not print JSON ({e}): {printed}"))
 }
 
+/// Runs `llamactl` with these arguments, `home` as the RustHarness home and these
+/// extra environment variables. Returns whether it exited with success and the
+/// one line of JSON it printed.
+pub fn llamactl_json(home: &Path, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> (bool, Value) {
+    let exe = llamactl_exe();
+    let mut cmd = Command::new(&exe);
+    cmd.args(args).env("RUSTHARNESS_HOME", home).stdin(Stdio::null());
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    let out = cmd.output().unwrap_or_else(|e| panic!("could not run {}: {e}", exe.display()));
+    let printed = String::from_utf8_lossy(&out.stdout);
+    let json = serde_json::from_str(printed.trim())
+        .unwrap_or_else(|e| panic!("`llamactl {}` did not print JSON ({e}): {printed}", args.join(" ")));
+    (out.status.success(), json)
+}
+
+/// A value in a test GGUF file.
+pub enum Gguf<'a> {
+    Text(&'a str),
+    Number(u32),
+}
+
+/// Writes a GGUF file (version 3) holding these settings, a token list (as real
+/// models have, to be read past) and no tensors.
+pub fn write_gguf(path: &Path, values: &[(&str, Gguf<'_>)]) {
+    fn text(out: &mut Vec<u8>, s: &str) {
+        out.extend((s.len() as u64).to_le_bytes());
+        out.extend(s.as_bytes());
+    }
+    let mut out = b"GGUF".to_vec();
+    out.extend(3u32.to_le_bytes());
+    out.extend(0u64.to_le_bytes());
+    out.extend((values.len() as u64 + 1).to_le_bytes());
+    text(&mut out, "tokenizer.ggml.tokens");
+    out.extend(9u32.to_le_bytes());
+    out.extend(8u32.to_le_bytes());
+    out.extend(300u64.to_le_bytes());
+    for i in 0..300 {
+        text(&mut out, &format!("t{i}"));
+    }
+    for (key, value) in values {
+        text(&mut out, key);
+        match value {
+            Gguf::Text(s) => {
+                out.extend(8u32.to_le_bytes());
+                text(&mut out, s);
+            }
+            Gguf::Number(n) => {
+                out.extend(4u32.to_le_bytes());
+                out.extend(n.to_le_bytes());
+            }
+        }
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).expect("create the model folder");
+    }
+    std::fs::write(path, out).expect("write a test model file");
+}
+
 /// A fresh temp folder with a recognisable name.
 pub fn temp_dir(label: &str) -> TempDir {
     tempfile::Builder::new()

@@ -125,6 +125,16 @@ pub async fn is_reachable(http: &reqwest::Client, provider: &Provider) -> bool {
     }
 }
 
+/// What to send as `reasoning_effort` for this level, or nothing at all. Nothing is sent
+/// when no levels are offered: the model's template takes none, and one that checks
+/// the value would refuse every request.
+pub fn effort_to_send(provider: &Provider, effort: &str) -> Option<String> {
+    if provider.reasoning_levels.is_empty() || effort.trim().is_empty() {
+        return None;
+    }
+    Some(effort_value(provider, effort)).filter(|value| !value.trim().is_empty())
+}
+
 /// What to send as `reasoning_effort` for one of our levels.
 pub fn effort_value(provider: &Provider, effort: &str) -> String {
     match effort {
@@ -499,6 +509,18 @@ mod tests {
             classify_error(400, r#"{"error":{"message":"This model's maximum context length is 8192 tokens."}}"#),
             LlmError::ContextOverflow(_)
         ));
+    }
+
+    #[test]
+    fn no_effort_is_sent_when_no_levels_are_offered() {
+        let mut p = Provider::default();
+        assert_eq!(effort_to_send(&p, "minimal").as_deref(), Some("off"));
+        assert_eq!(effort_to_send(&p, "high").as_deref(), Some("high"));
+        assert_eq!(effort_to_send(&p, ""), None);
+        p.minimal_effort = String::new();
+        assert_eq!(effort_to_send(&p, "minimal"), None);
+        p.reasoning_levels.clear();
+        assert_eq!(effort_to_send(&p, "high"), None);
     }
 
     #[test]

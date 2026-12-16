@@ -1,0 +1,39 @@
+// Turns a clean copy of Zeron's source into Moon's: the patch, our plugin, then the name.
+//
+//   node moon/prepare.js <zeron source folder> [--patch-only]
+//
+// Every change in that folder is thrown away first, so it must be a copy kept for this
+// (it needs a file named .moon-source in it). To change the patch: run with --patch-only,
+// edit the source, then
+//   git -C <folder> diff --binary > moon/moon.patch
+// and run it again without --patch-only.
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+
+const [src, only] = process.argv.slice(2);
+if (!src || !fs.existsSync(path.join(src, '.moon-source'))) {
+  console.error('usage: node prepare.js <zeron source folder with a .moon-source file in it> [--patch-only]');
+  process.exit(2);
+}
+const git = ['git', 'C:\\Program Files\\Git\\cmd\\git.exe'].find((exe) => { try { execFileSync(exe, ['--version']); return true; } catch { return false; } });
+const run = (...args) => execFileSync(git, ['-C', src, ...args], { stdio: ['ignore', 'inherit', 'inherit'] });
+
+const plugin = path.join(src, 'apps/zgx/plugins-builtin/local-model');
+// Files that come out the same keep their old time, so that cargo doesn't build them again.
+const before = execFileSync(git, ['-C', src, 'status', '--porcelain', '-z', '-uall'], { encoding: 'utf8', maxBuffer: 1 << 26 })
+  .split('\0').filter(Boolean).map((line) => path.join(src, line.slice(3))).filter((file) => fs.existsSync(file))
+  .map((file) => ({ file, bytes: fs.readFileSync(file), time: fs.statSync(file).mtime }));
+run('checkout', '-q', '-f', 'HEAD', '--', '.');
+fs.rmSync(plugin, { recursive: true, force: true });
+run('apply', '--whitespace=nowarn', path.join(__dirname, 'moon.patch'));
+if (only !== '--patch-only') {
+  fs.cpSync(path.join(__dirname, '../plugin/local-model'), plugin, { recursive: true });
+  execFileSync(process.execPath, [path.join(__dirname, 'rename.js'), src], { stdio: 'inherit' });
+}
+let same = 0;
+for (const { file, bytes, time } of before) {
+  if (fs.existsSync(file) && fs.readFileSync(file).equals(bytes)) { fs.utimesSync(file, time, time); same += 1; }
+}
+console.log(`${same} of ${before.length} changed files are the same as last time`);

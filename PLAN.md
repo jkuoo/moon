@@ -121,6 +121,25 @@ Each stage ends with something to open and try.
 - Fallback if Zeron proves unworkable: our own app with GPUI and GPUI Kit, reusing the same `harness-agent` unchanged.
 - Do not ship anything under DeepSeek's or Zeron's name or logo.
 
+## Our own build of Zeron (started 2026-12-16)
+
+The user wants one installer to share privately with a friend: Zeron with our agent, helper and plugin built in, crediting Zeron (MIT, keep its LICENSE and notices). It needs its own name, icon, data folder and port, and Zeron's updates off.
+
+Step 1, an unchanged build, is done on this PC:
+
+- Source: `C:\Projects\zeron-src`, a separate git copy of tag v0.3.32. `reference/` stays read only.
+- Engine, in the source folder: `ZERON_ENGINE_VERSION=0.3.32 LUAU_CXXFLAGS=-DNDEBUG cargo build --release --locked -p zeron -j 8` (7 minutes).
+- Window, in `apps/zgx`: `ZERON_BETA_VERSION=0.3.32 LUAU_CXXFLAGS=-DNDEBUG cargo build --release --locked --features beta --target-dir target -j 8` (5 minutes).
+- Put together: `node moon/stage.js C:/Projects/zeron-src C:/Projects/zeron-build/zeron-0.3.32 0.3.32`. Then `zeron.exe --verify-package` must exit 0.
+- Seen: it opens, its engine answers, no errors in its logs, and its interface and plugin files are identical to the official install. No chat was run in it.
+- Testing beside the installed Zeron: set `ZERON_DATA_DIR`, `ZERON_IPC_PORT` (the installed one uses 27654) and `ZERON_AUTO_UPDATE=0`. Without them it opens the user's real data. Closing the window leaves its engine running.
+
+Step 2, Moon (the user's name for it, 2026-12-16): our changes on top of that source live in `moon/`; `moon/README.md` says what differs from Zeron and how to build and test it. First-run setup (finding llama.cpp and a model, choosing files, saving the config) is in `llamactl setup` / `llamactl pick` and the plugin's `setup.luau` and `setup_view.luau`.
+
+Moon 1.0.0 is in `C:\Projects\zeron-build\moon-1.0.0`. Seen working in its window on 2026-12-16, with separate data: first start and setup, file dialog, card, About page, a chat with a stand-in model server, and approvals (allow and deny). Not tried: a full chat with the real model in Moon, pictures, another PC.
+
+The installer, `C:\Projects\zeron-build\installer\Moon-1.0.0-setup.exe`, was made on 2026-12-16 with Inno Setup 6.7.3 (`moon/installer.sh`). Installing, installing over a running Moon and uninstalling were tested on this PC; the installed Zeron was not touched. Not tried: a PC without our build tools.
+
 ## Reference
 
 - PC and model setup: `C:\llama\start-qwen4.ps1`, model at `C:\models\qwen4`, API at `http://127.0.0.1:8080/v1`, model name `qwen4`.

@@ -29,7 +29,7 @@ local LEAST_BODY = 40
 local NO_LIMIT = 100000
 local FADE = 12
 
-local DOT: { [string]: string } = { unknown = "neutral", stopped = "neutral", loading = "info", running = "success" }
+local DOT: { [string]: string } = { unknown = "neutral", stopped = "neutral", loading = "info", running = "success", unset = "warning" }
 
 local STATE: { [string]: string } = {
 	stopped = "Stopped",
@@ -121,12 +121,20 @@ return function(zeron: any, server: any, readout: any)
 		if acting ~= "" then
 			return server.ACTING[acting] or server.word()
 		end
+		local phase = server.phase()
+		if server.unset() and phase ~= "running" and phase ~= "loading" then
+			return "Not set up"
+		end
 		return STATE[server.text("state") or ""] or server.word()
 	end
 
 	local function dot(size: number): Node
 		return ui.presence(function(): string
-			return server.phase()
+			local phase = server.phase()
+			if server.unset() and phase ~= "running" and phase ~= "loading" then
+				return "unset"
+			end
+			return phase
 		end, function(phase: string): Node
 			return Badge.Dot { tone = (DOT[phase] or "neutral") :: any, size = size, pulse = phase == "loading" }
 		end)
@@ -141,11 +149,11 @@ return function(zeron: any, server: any, readout: any)
 			return M.open() and settled:get() and not M.mounted()
 		end
 		local function standing(): string
-			return if unplaced() then `{said()}. The card can't be shown in this Zeron layout.` else said()
+			return if unplaced() then `{said()}. The card can't be shown in this layout of the app.` else said()
 		end
 		local function hint(): string
 			if unplaced() then
-				return `{said()}. The card can't be shown in this Zeron layout. Click to turn it off.`
+				return `{said()}. The card can't be shown in this layout of the app. Click to turn it off.`
 			end
 			return if M.open() then `{said()}. Click to hide the card.` else `{said()}. Click to show the card.`
 		end
@@ -173,7 +181,16 @@ return function(zeron: any, server: any, readout: any)
 					M.toggle()
 				end,
 				dot(6),
-				ui.text { "Model", text_size = "$font.size.sm", weight = "$font.weight.medium", color = "$text.secondary" },
+				ui.text {
+					function(): string
+						local phase = server.phase()
+						return if server.unset() and phase ~= "running" and phase ~= "loading" then "Not set up" else "Model"
+					end,
+					literal = true,
+					text_size = "$font.size.sm",
+					weight = "$font.weight.medium",
+					color = "$text.secondary",
+				},
 			},
 		}
 	end

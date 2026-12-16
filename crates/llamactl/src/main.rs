@@ -1,14 +1,18 @@
 //! `llamactl`: start, stop and inspect the local model server without a terminal session.
 //!
 //! Every command prints one line of JSON and exits within a few seconds,
-//! except `log`, which prints plain text. The Zeron plugin and the agent both use it.
+//! except `log`, which prints plain text, and `pick`, which waits for the person. The Zeron plugin and the agent both use it.
 
+mod pick;
+
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use rh_core::config::{self, Config};
 use rh_core::server::{self, Started};
+use rh_core::setup::{self, Choice};
 use rh_core::stats::{self, Stats};
 use serde_json::{Value, json};
 
@@ -28,7 +32,15 @@ llamactl - control the local llama-server
   llamactl config show            print every setting
   llamactl config path            print where the config file is
   llamactl config get <key>       read one setting, e.g. provider.base_url
-  llamactl config set <key> <value>";
+  llamactl config set <key> <value>
+  llamactl setup [--json] [--no-scan]
+                                  whether the server program and model are set up, and
+                                  the ones found on this PC (--no-scan: skip looking)
+  llamactl setup apply --server <exe> --model <gguf> [--mmproj <gguf>] [--json]
+                                  check the files and save them, with settings that suit
+                                  the model
+  llamactl pick server|model|mmproj [--json]
+                                  show the open-file dialog and print the file chosen";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -118,6 +130,12 @@ fn run(args: &[String]) -> Result<()> {
             Ok(())
         }
         Some("config") => config_command(&args[1..]),
+        Some("setup") if args.get(1).map(String::as_str) == Some("apply") => setup_apply(&args[2..], has("--json")),
+        Some("setup") => {
+            let cfg = Config::load()?;
+            setup_show(&cfg, has("--json"), !has("--no-scan"))
+        }
+        Some("pick") => pick_file(args.get(1).map(String::as_str).unwrap_or(""), has("--json")),
         Some("help" | "--help" | "-h") | None => {
             println!("{USAGE}");
             Ok(())
@@ -221,6 +239,92 @@ fn config_command(args: &[String]) -> Result<()> {
             println!("{}", json!({ "ok": true, "message": format!("{key} saved") }));
         }
         _ => bail!("use: llamactl config show | path | get <key> | set <key> <value>"),
+    }
+    Ok(())
+}
+
+fn setup_show(cfg: &Config, as_json: bool, scan: bool) -> Result<()> {
+    let check = setup::check(cfg);
+    let found = scan.then(|| setup::search(&setup::usual_places(), &setup::path_dirs(), setup::SEARCH_TIME));
+    if as_json {
+        let mut out = json!({ "ok": true });
+        if let (Value::Object(out), Value::Object(more)) = (&mut out, serde_json::to_value(&check)?) {
+            out.extend(more);
+        }
+        out["found"] = serde_json::to_value(&found)?;
+        println!("{out}");
+        return Ok(());
+    }
+    println!("{}", check.message);
+    let line = |what: &str, f: &setup::FileState| {
+        let state = if f.path.trim().is_empty() { "none" } else if f.found { "found" } else { "missing" };
+        println!("{what}: {} ({state})", if f.path.is_empty() { "-" } else { &f.path });
+    };
+    line("server program", &check.files.server);
+    line("model", &check.files.model);
+    line("image file", &check.files.mmproj);
+    if let Some(found) = found {
+        println!("found on this PC{}:", if found.complete { "" } else { " (the search stopped early)" });
+        for s in &found.servers {
+            println!("  server: {}", s.path);
+        }
+        for m in &found.models {
+            let parts = if m.parts > 1 { format!(", {} of {} parts", m.parts_found, m.parts) } else { String::new() };
+            println!("  model: {} ({} MB{parts})", m.path, m.size_mb);
+        }
+        for i in &found.mmproj {
+            println!("  image file: {} ({} MB)", i.path, i.size_mb);
+        }
+    }
+    Ok(())
+}
+
+/// The value after `flag`, if the flag is there.
+fn value_of<'a>(args: &'a [String], flag: &str) -> Result<Option<&'a str>> {
+    match args.iter().position(|a| a == flag) {
+        Some(i) => match args.get(i + 1) {
+            Some(v) if !v.starts_with("--") || v.is_empty() => Ok(Some(v)),
+            _ => bail!("{flag} needs a file"),
+        },
+        None => Ok(None),
+    }
+}
+
+fn setup_apply(args: &[String], as_json: bool) -> Result<()> {
+    let server = value_of(args, "--server")?.ok_or_else(|| anyhow!("setup apply needs --server <llama-server.exe>"))?;
+    let model = value_of(args, "--model")?.ok_or_else(|| anyhow!("setup apply needs --model <file.gguf>"))?;
+    let mmproj = value_of(args, "--mmproj")?.map(str::trim).filter(|m| !m.is_empty()).map(PathBuf::from);
+    let choice = Choice { server: PathBuf::from(server.trim()), model: PathBuf::from(model.trim()), mmproj };
+    let applied = setup::apply(&choice)?;
+    if as_json {
+        let mut out = serde_json::to_value(&applied)?;
+        out["ok"] = json!(true);
+        println!("{out}");
+    } else {
+        println!("{}", applied.message);
+        for note in &applied.notes {
+            println!("note: {note}");
+        }
+    }
+    Ok(())
+}
+
+fn pick_file(what: &str, as_json: bool) -> Result<()> {
+    let cfg = Config::load().unwrap_or_default();
+    let now = match what {
+        "server" => &cfg.server.exe,
+        "model" => &cfg.server.model_path,
+        _ => &cfg.server.mmproj_path,
+    };
+    let start_in = Path::new(now).parent().filter(|d| d.is_dir()).map(Path::to_path_buf).or_else(|| {
+        std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Downloads"))
+    });
+    let chosen = pick::pick(what, start_in.as_deref())?;
+    match (chosen, as_json) {
+        (Some(path), true) => println!("{}", json!({ "ok": true, "cancelled": false, "path": path.to_string_lossy() })),
+        (Some(path), false) => println!("{}", path.display()),
+        (None, true) => println!("{}", json!({ "ok": true, "cancelled": true, "message": "No file was chosen." })),
+        (None, false) => println!("No file was chosen."),
     }
     Ok(())
 }

@@ -7,7 +7,8 @@ local sync = require("./sync")(zeron, llamactl)
 local stats = require("./stats")(zeron, llamactl, server)
 local readout = require("./readout")(zeron, server, stats)
 local card = require("./card")(zeron, server, readout)
-local Page = require("./page")(zeron, server, llamactl)
+local setup = require("./setup")(zeron, llamactl, server, sync)
+local Page = require("./page")(zeron, server, llamactl, setup)
 
 local BACKGROUND_SECONDS = 60
 
@@ -46,9 +47,18 @@ zeron.every(BACKGROUND_SECONDS, function()
 	llamactl.reap()
 	if zeron.window(true).shown then
 		server.poll()
+		setup.check()
 	end
 end)
 server.refresh()
+
+-- A plugin can't open its own page (zeron.open reaches home, chats and settings only),
+-- so a first start says where to go instead.
+setup.check(function(json: any)
+	if json.needed == true then
+		zeron.toast("The local model isn't set up yet. Open Local model in the sidebar to choose the llama.cpp server program and a model.")
+	end
+end)
 
 zeron.tool {
 	name = "local_model_status",

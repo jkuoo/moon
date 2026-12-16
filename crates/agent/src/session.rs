@@ -110,7 +110,8 @@ pub fn load(id: &str) -> Option<State> {
     }
 }
 
-/// The pickers the client shows: model, reasoning level, and access mode.
+/// The pickers the client shows: model, reasoning level, and access mode. With no
+/// levels in the settings there is no reasoning picker.
 pub fn config_options(state: &State, models: &[String], levels: &[String]) -> Value {
     let mut model_ids: Vec<&str> = models.iter().map(String::as_str).collect();
     if !model_ids.contains(&state.model.as_str()) {
@@ -137,7 +138,7 @@ pub fn config_options(state: &State, models: &[String], levels: &[String]) -> Va
             json!({ "value": id, "name": name })
         })
         .collect();
-    json!([
+    let mut options = json!([
         {
             "id": "model",
             "name": "Model",
@@ -165,15 +166,22 @@ pub fn config_options(state: &State, models: &[String], levels: &[String]) -> Va
                 { "value": MODE_FULL, "name": "Full access", "description": "Do not ask; clearly destructive commands are still blocked" },
             ],
         },
-    ])
+    ]);
+    if levels.is_empty() {
+        if let Some(list) = options.as_array_mut() {
+            list.remove(1);
+        }
+    }
+    options
 }
 
-/// The level a new chat starts with: low when offered, otherwise the lowest one.
+/// The level a new chat starts with: low when offered, otherwise the lowest one, and
+/// none when no levels are offered.
 pub fn default_effort(levels: &[String]) -> String {
     if levels.iter().any(|l| l == DEFAULT_EFFORT) {
         DEFAULT_EFFORT.to_owned()
     } else {
-        levels.first().cloned().unwrap_or_else(|| DEFAULT_EFFORT.to_owned())
+        levels.first().cloned().unwrap_or_default()
     }
 }
 
@@ -216,5 +224,25 @@ mod tests {
         assert_eq!(options[1]["options"][2]["value"], "low");
         assert_eq!(default_effort(&levels), "minimal");
         assert_eq!(options[2]["category"], "mode");
+    }
+
+    #[test]
+    fn no_levels_means_no_reasoning_picker() {
+        assert_eq!(default_effort(&[]), "");
+        let state = State {
+            id: "x".into(),
+            cwd: ".".into(),
+            model: "m".into(),
+            effort: String::new(),
+            mode: MODE_ASK.into(),
+            messages: vec![],
+            used_tokens: 0,
+            tokens_per_char: 0.0,
+            touched: false,
+            first_request: String::new(),
+        };
+        let options = config_options(&state, &[], &[]);
+        let ids: Vec<&str> = options.as_array().unwrap().iter().map(|o| o["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["model", "mode"]);
     }
 }

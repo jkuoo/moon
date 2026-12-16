@@ -45,7 +45,8 @@ local function glyph(phase: string): Node
 	}
 end
 
-return function(zeron: any, server: any, llamactl: any): (props: { [string]: any }) -> Node
+return function(zeron: any, server: any, llamactl: any, setup: any): (props: { [string]: any }) -> Node
+	local setup_view = require("./setup_view")(setup, server)
 	local model_set = zeron.setting("model")
 	local url_set = zeron.setting("base_url")
 
@@ -56,7 +57,7 @@ return function(zeron: any, server: any, llamactl: any): (props: { [string]: any
 
 	local function where(): string
 		local parts: { string } = {}
-		local model = server.text("model") or set(model_set)
+		local model = server.text("model") or server.text("configured_model") or set(model_set)
 		local url = server.text("base_url") or set(url_set)
 		local pid = server.number("pid")
 		if model then
@@ -284,6 +285,11 @@ return function(zeron: any, server: any, llamactl: any): (props: { [string]: any
 
 		server.refresh()
 		server.read_log()
+		setup.check(function(json: any)
+			if json.needed == true then
+				setup.scan()
+			end
+		end)
 		ui.every(POLL_MS, function()
 			llamactl.reap()
 			if zeron.window(true).shown then
@@ -414,12 +420,28 @@ return function(zeron: any, server: any, llamactl: any): (props: { [string]: any
 						max_w = ui.raw(MEASURE, "a settings page's measure, widened for the log"),
 						gap = "$space.5",
 						head(),
+						setup_view.saved(),
 						trouble(),
 						notice(),
-						stalled(),
-						standing(),
-						readings(),
-						log_section(),
+						ui.show(function(): boolean
+							return setup.showing()
+						end, setup_view.form()),
+						ui.show(
+							function(): boolean
+								return not setup.needed()
+							end,
+							ui.column {
+								w_full = true,
+								gap = "$space.5",
+								stalled(),
+								standing(),
+								readings(),
+								ui.show(function(): boolean
+									return setup.known() and not setup.editing()
+								end, setup_view.current()),
+								log_section(),
+							}
+						),
 					},
 				},
 			},

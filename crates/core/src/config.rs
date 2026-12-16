@@ -223,6 +223,16 @@ impl Config {
     }
 
     fn set_in_file_at(path: &Path, key: &str, value: &str) -> Result<Self> {
+        Self::set_many_in_file_at(path, &[(key.to_owned(), value.to_owned())])
+    }
+
+    /// Like [`Config::set_in_file`] for several settings at once: either all of them
+    /// are written, in one replacement of the file, or none is.
+    pub fn set_many_in_file(changes: &[(String, String)]) -> Result<Self> {
+        Self::set_many_in_file_at(&path(), changes)
+    }
+
+    pub(crate) fn set_many_in_file_at(path: &Path, changes: &[(String, String)]) -> Result<Self> {
         // Two writers at once would each start from the old file and one change would
         // be lost; take turns. If the lock cannot be had, carry on without it.
         let _turn = crate::lock::NamedLock::acquire(
@@ -230,9 +240,12 @@ impl Config {
             Duration::from_secs(5),
         )
         .ok();
-        let text = read_text(path)?;
-        let (cfg, new_text) = set_in_text(&text, key, value, path)?;
-        crate::write_atomic(path, new_text.as_bytes())
+        let mut text = read_text(path)?;
+        let mut cfg = parse(&text, path)?;
+        for (key, value) in changes {
+            (cfg, text) = set_in_text(&text, key, value, path)?;
+        }
+        crate::write_atomic(path, text.as_bytes())
             .with_context(|| format!("could not write {}", path.display()))?;
         Ok(cfg)
     }
@@ -709,6 +722,30 @@ sizes = [1, 2, 3]
         let err = Config::set_in_file_at(&file, "server.port", "70000").unwrap_err();
         assert_eq!(err.to_string(), "server.port cannot be 70000: it must be between 1 and 65535");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), HAND_WRITTEN);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn several_settings_are_written_together_or_not_at_all() {
+        let dir = crate::test_dir("set-many");
+        let file = dir.join("config.toml");
+        std::fs::write(&file, HAND_WRITTEN).unwrap();
+        let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        };
+        let cfg = Config::set_many_in_file_at(
+            &file,
+            &pairs(&[("server.port", "9002"), ("provider.reasoning_levels", "[]"), ("server.alias", "tiny")]),
+        )
+        .unwrap();
+        assert_eq!((cfg.server.port, cfg.server.alias.as_str()), (9002, "tiny"));
+        assert!(cfg.provider.reasoning_levels.is_empty());
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("# the local one") && text.contains("[plugins.fancy]"), "{text}");
+        // The last one is refused, so the first is not written either.
+        let err = Config::set_many_in_file_at(&file, &pairs(&[("server.port", "9003"), ("server.port", "0")]));
+        assert!(err.is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
