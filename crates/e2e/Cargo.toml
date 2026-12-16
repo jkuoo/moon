@@ -1,0 +1,13 @@
+[package]
+name = "rh-e2e"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "End-to-end tests that drive harness-agent.exe the way Zeron does."
+
+# The helpers in src/ (the Zeron-side client and the mock model server) use
+# plain threads and blocking sockets, so no async runtime is needed.
+[dependencies]
+serde_json.workspace = true
+tempfile = "3"

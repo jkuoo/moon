@@ -1,0 +1,13 @@
+[package]
+name = "rh-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+# Edits one setting in the config file while keeping its comments and unknown keys.
+toml_edit = "0.25.21"
+anyhow.workspace = true

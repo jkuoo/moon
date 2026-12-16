@@ -1,0 +1,10 @@
+[package]
+name = "llamactl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rh-core = { path = "../core" }
+serde_json.workspace = true
+anyhow.workspace = true

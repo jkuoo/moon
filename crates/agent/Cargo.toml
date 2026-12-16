@@ -1,0 +1,20 @@
+[package]
+name = "harness-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A coding agent that talks straight to an OpenAI-compatible model server and speaks the Agent Client Protocol on stdio."
+
+[dependencies]
+rh-core = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "sync", "time", "process", "fs", "net"] }
+tokio-util = "0.7"
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "native-tls", "charset"] }
+futures-util = "0.3"
+regex = "1"
+ignore = "0.4"
+globset = "0.4"
+uuid = { version = "1", features = ["v4"] }
