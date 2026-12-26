@@ -14,7 +14,7 @@ pub fn chats(e: &mut Engine, search: &str) -> Result<Vec<V>> {
     rows.retain(|c| {
         ["title", "cwd", "id"]
             .iter()
-            .any(|k| word(c, k).to_lowercase().contains(&q))
+            .any(|k| crate::terminal::fuzzy(word(c, k), &q).is_some())
     });
     rows.sort_by(|a, b| last_time(b).cmp(last_time(a)));
     Ok(rows)
@@ -106,14 +106,14 @@ pub fn session(e: &mut Engine, id: &str) -> Result<V> {
         .find(|s| s["chatId"] == id)
         .unwrap_or(V::Null))
 }
-fn transcript(e: &mut Engine, id: &str, limit: usize) -> Result<Vec<V>> {
+pub fn transcript(e: &mut Engine, id: &str, limit: usize) -> Result<Vec<V>> {
     let mut snapshot = e.call(
         "WatchDocMessages",
         json!({"chatId":id,"window":{"limit":limit}}),
     )?;
     serde_json::from_value(snapshot["reset"].take()).context("Moon did not return the chat history")
 }
-fn text(m: &V) -> String {
+pub fn text(m: &V) -> String {
     let parts = m["parts"]
         .as_array()
         .into_iter()
@@ -221,19 +221,104 @@ pub fn send(e: &mut Engine, id: &str, prompt: &str, queue: bool) -> Result<()> {
 
 // Read a bounded tail of the authoritative transcript. No local conversation
 // cache, no replay of prompts after transport errors, and no tool payload dumps.
+
+struct Progress {
+    visible: bool,
+    mode: String,
+    animate: bool,
+}
+impl Progress {
+    fn new() -> Self {
+        use std::io::IsTerminal;
+        let mode = if io::stdout().is_terminal()
+            && io::stderr().is_terminal()
+            && env::var_os("MOON_PLAIN").is_none()
+        {
+            crate::terminal::preference()
+        } else {
+            "off".into()
+        };
+        Self {
+            visible: false,
+            mode,
+            animate: env::var_os("MOON_NO_ANIMATION").is_none(),
+        }
+    }
+    fn clear(&mut self) {
+        if self.visible {
+            eprint!("\x1b7\x1b[1B\r\x1b[2K\x1b8\x1b[?25h");
+            self.visible = false;
+        }
+    }
+    fn draw(&mut self, elapsed: Duration, body: &str, usage: &V, reported: Option<u64>) {
+        use unicode_width::UnicodeWidthStr;
+        if self.mode == "off" {
+            return;
+        }
+        let phase = if self.animate {
+            elapsed.as_millis() as usize / 320 % 8
+        } else {
+            3
+        };
+        let icon = ["⡀", "⣄", "⣦", "⣶", "⣿", "⣶", "⣤", "⣀"][phase];
+        let mut s = format!("{icon}  {:.1}s", elapsed.as_secs_f32());
+        if self.mode == "full" {
+            if let Some(n) = reported {
+                s += &format!(
+                    "  ·  {:.1} tok/s",
+                    n as f64 / elapsed.as_secs_f64().max(0.01)
+                );
+            } else if !body.is_empty() {
+                s += &format!(
+                    "  ·  ~{:.1} tok/s",
+                    body.chars().count() as f64 / 4. / elapsed.as_secs_f64().max(0.01)
+                );
+            }
+            if let Some(n) = usage["tokens"].as_u64() {
+                s += &format!("  ·  {n} context");
+                if let Some(w) = usage["window"].as_u64().filter(|w| *w > 0) {
+                    s += &format!(" ({:.0}%)", n as f64 * 100. / w as f64)
+                }
+            }
+        }
+        let width = crossterm::terminal::size()
+            .map(|v| v.0 as usize)
+            .unwrap_or(80);
+        let col = body.rsplit('\n').next().unwrap_or("").width() % width.max(1);
+        if width > s.width() + 1 {
+            eprint!("\x1b[?25l\r\n{s}\r\x1b[1A\x1b[{}G", col + 1);
+            self.visible = true;
+        }
+    }
+}
+impl Drop for Progress {
+    fn drop(&mut self) {
+        self.clear()
+    }
+}
+
 pub fn follow(e: &mut Engine, id: &str, baseline: V, message: Option<&str>) -> Result<()> {
     let start = Instant::now();
     let mut printed = String::new();
+    let mut progress = Progress::new();
     let mut active = false;
     let mut last_tool = String::new();
     INTERRUPT.store(false, Ordering::SeqCst);
     loop {
         if INTERRUPT.swap(false, Ordering::SeqCst) {
+            progress.clear();
             println!("\nDetached. The chat continues in Moon. Use /stop to interrupt it.");
             return Ok(());
         }
         let live = session(e, id)?;
-        let history = transcript(e, id, 12)?;
+        let snapshot = e.call(
+            "WatchDocMessages",
+            json!({"chatId":id,"window":{"limit":12}}),
+        )?;
+        let history = snapshot["reset"]
+            .as_array()
+            .context("Chat history unavailable")?;
+        progress.clear();
         let state = word(&live, "status");
         active |= state == "working" || (live != baseline && live != V::Null);
         let from = message
@@ -279,7 +364,7 @@ pub fn follow(e: &mut Engine, id: &str, baseline: V, message: Option<&str>) -> R
             printed = reply;
             if state == "awaitingInput" {
                 println!();
-                if let Some(input) = pending(&history) {
+                if let Some(input) = pending(history) {
                     question(input)
                 } else {
                     println!("Check Moon for a pending request.")
@@ -300,6 +385,11 @@ pub fn follow(e: &mut Engine, id: &str, baseline: V, message: Option<&str>) -> R
         if !active && start.elapsed() > Duration::from_secs(25) {
             bail!("No new turn appeared. Check /history before retrying.")
         }
+        let count = items
+            .iter()
+            .filter_map(|m| m["outputTokens"].as_u64())
+            .reduce(u64::saturating_add);
+        progress.draw(start.elapsed(), &printed, &snapshot["contextUsage"], count);
         thread::sleep(Duration::from_millis(320));
     }
 }

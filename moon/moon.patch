@@ -96,10 +96,36 @@ index de62ace..d8b01df 100644
  
      #[cfg(not(feature = "beta"))]
 diff --git a/apps/zgx/src/chat.rs b/apps/zgx/src/chat.rs
-index cf6b329..b49a371 100644
+index cf6b329..b62acd1 100644
 --- a/apps/zgx/src/chat.rs
 +++ b/apps/zgx/src/chat.rs
-@@ -1280,7 +1280,12 @@ impl Chats {
+@@ -42,6 +42,8 @@ struct Chats {
+     harness_revisions: RefCell<HashMap<String, HarnessRevision>>,
+     preserved_inconclusive: RefCell<std::collections::HashSet<String>>,
+     catalog: RefCell<Vec<Shared>>,
++    moon_preferred: RefCell<String>,
++    moon_expanded: Cell<bool>,
+     catalog_state: Cell<CatalogState>,
+     catalog_turn: Cell<u64>,
+     connect_turn: Cell<u64>,
+@@ -1043,6 +1045,16 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
+         }
+     });
+     let c = chats.clone();
++    host.action("chat.moon_preferred", move |arg| {
++        *c.moon_preferred.borrow_mut()=text(&arg);
++    });
++    let c=chats.clone();
++    host.action("chat.moon_expand", move |_| {
++        if c.moon_expanded.replace(true){return;}
++        let c=c.clone();
++        engine::get().spawn(async move{c.load_catalog(true,false).await;});
++    });
++    let c=chats.clone();
+     host.action("chat.catalog", move |_| {
+         let c = c.clone();
+         engine::get().spawn(async move {
+@@ -1280,7 +1292,12 @@ impl Chats {
                  if rpc.is_closed() || me.connect_turn.get() != conn_turn {
                      return;
                  }
@@ -113,7 +139,37 @@ index cf6b329..b49a371 100644
              }
              if rpc.is_closed() || me.connect_turn.get() != conn_turn {
                  return;
-@@ -3117,10 +3122,22 @@ fn model_value(harness: &str, m: &Json) -> Value {
+@@ -1721,8 +1738,29 @@ impl Chats {
+                 std::time::Instant::now() + HARNESS_RETRY_BUDGET,
+             );
+         }
++        // Avoid starting every model catalog on launch. Keep known chats
++        // and the saved default ready. The picker requests the rest once.
++        let eager = {
++            let chats=self.chats.borrow();
++            let preferred=self.moon_preferred.borrow();
++            let mut eager=std::collections::HashSet::new();
++            for id in &ids {
++                if id=="mock" || preferred.starts_with(&format!("{id}/")) ||
++                    self.models.borrow().contains_key(id) ||
++                    chats.values().any(|c|c["config"]["harness"].as_str()==Some(id.as_str())){
++                    eager.insert(id.clone());
++                }
++            }
++            if eager.is_empty() {
++                if let Some(first)=ids.iter().find(|id|id.as_str()!="acp.own.local-model").or(ids.first()){
++                    eager.insert(first.clone());
++                }
++            }
++            eager
++        };
+         let probe_ids: Vec<(String, u64)> = ids
+             .into_iter()
++            .filter(|id|force||self.moon_expanded.get()||eager.contains(id))
+             .filter_map(|id| self.advance_catalog_probe_revision(&id).map(|rev| (id, rev)))
+             .collect();
+         let left = Rc::new(Cell::new(probe_ids.len()));
+@@ -3117,10 +3155,22 @@ fn model_value(harness: &str, m: &Json) -> Value {
          .find(|l| levels.contains(l))
          .or(levels.last().copied());
      let fast = fast_option(m);
@@ -140,7 +196,7 @@ index cf6b329..b49a371 100644
          .filter(|o| {
              let id = o["id"].as_str().unwrap_or_default();
              !id.is_empty() && fast.as_ref().is_none_or(|(key, _, _)| key != id)
-@@ -3392,7 +3409,7 @@ impl View {
+@@ -3392,7 +3442,7 @@ impl View {
          let applied = 'applied: {
              let mut slot = self.open.borrow_mut();
              let Some(open) = slot.as_mut() else { return };
@@ -149,7 +205,7 @@ index cf6b329..b49a371 100644
                  let (tokens, window) = (usage["tokens"].as_f64(), usage["window"].as_f64());
                  open.context = tokens.zip(window).filter(|(_, w)| *w > 0.).map(|(t, w)| (t / w).min(1.));
                  open.context_usage = (tokens, window);
-@@ -3932,11 +3949,20 @@ impl View {
+@@ -3932,11 +3982,20 @@ impl View {
              {
                  params["config"] = config;
              }
@@ -175,7 +231,7 @@ index cf6b329..b49a371 100644
          }
          if fresh && config["harness"].is_null() {
              eprintln!("zeron-zgx: chat: {id}: no agent to send with (the chat isn't known here yet)");
-@@ -4380,7 +4406,7 @@ impl View {
+@@ -4380,7 +4439,7 @@ impl View {
          let (method, params) = match args.field("op").map(text).as_deref() {
              Some("remove") => ("RemoveQueuedMessage", routed(params)),
              Some("send") => {
@@ -184,7 +240,7 @@ index cf6b329..b49a371 100644
                      .open
                      .borrow()
                      .as_ref()
-@@ -6087,6 +6113,9 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
+@@ -6087,6 +6146,9 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                  fields.push(("copy", copy_value(&reply_copy_text(entry))));
              }
              if let Some(ms) = entry["durationMs"].as_f64() {
@@ -194,7 +250,7 @@ index cf6b329..b49a371 100644
                  fields.push(("worked", Value::Num((ms / 1000.).round().max(1.))));
              }
              if (COMPACT_SHOWN.get() || (COMPACT_ANYWAY.get() && !streaming))
-@@ -9414,6 +9443,17 @@ mod tests {
+@@ -9414,6 +9476,17 @@ mod tests {
          assert_eq!(none["modelOptions"], json!({}));
      }
  
@@ -304,18 +360,41 @@ index 7ba2d42..dea72d4 100644
              let mut cmd = vec!["zeron.exe".to_owned()];
              cmd.extend(args.iter().map(|s| (*s).to_owned()));
 diff --git a/apps/zgx/src/sessions.rs b/apps/zgx/src/sessions.rs
-index fc9e7d7..9f105ec 100644
+index fc9e7d7..321e6e3 100644
 --- a/apps/zgx/src/sessions.rs
 +++ b/apps/zgx/src/sessions.rs
-@@ -659,6 +659,44 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
+@@ -659,6 +659,67 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
          let a = a.clone();
          async move { a.fork(args).await }
      });
-+    host.async_action("sessions.usage", move |_| {
++    host.async_action("sessions.computer_command", move |_| {
++        let allowed=crate::plugins::preview::refuse("sessions.computer_command");
++        async move {
++            allowed?;
++            let exe=std::env::current_exe().map_err(|e|e.to_string())?;
++            let path=exe.parent().ok_or("Missing app directory")?.join("bin").join("moon.exe");
++            if !path.is_file(){return Err("Moon CLI is missing. Install the complete package.".to_string());}
++            Ok::<_,String>(Value::from(path.to_string_lossy().as_ref()))
++        }
++    });
++    host.async_action("sessions.usage", move |args| {
 +        let allowed = crate::plugins::preview::refuse("sessions.usage");
 +        async move {
 +            allowed?;
-+            let result = engine::get().call("MoonUsage", json!({})).await?;
++            let days = args.field("days").map(text).and_then(|s|s.parse::<u32>().ok()).unwrap_or_default();
++            let mut result = engine::get().call("MoonUsage", json!({"days":days})).await?;
++            let mut limits=Vec::new();
++            if let Ok(list) = engine::get().call("ListAgentAccounts",json!({"forceUsage":false})).await {
++                for a in list["accounts"].as_array().into_iter().flatten().filter(|a|a["active"]==true) {
++                    for w in a["usageWindows"].as_array().into_iter().flatten(){
++                        if let Some(used)=w["usedFraction"].as_f64(){
++                            let reset=w["resetsAt"].as_str().and_then(|s|chrono::DateTime::parse_from_rfc3339(s).ok()).map(|d|d.timestamp());
++                            limits.push(json!({"name":a["harness"],"label":w["label"],"left":((1.-used).clamp(0.,1.)*100.).round(),"reset":reset}));
++                        }
++                    }
++                }
++            }
++            result["limits"]=json!(limits);
 +            Value::from_json(&result.to_string()).ok_or_else(|| "Could not load token usage.".to_owned())
 +        }
 +    });
@@ -352,7 +431,7 @@ index fc9e7d7..9f105ec 100644
      for (name, archived) in [("sessions.archive", true), ("sessions.unarchive", false)] {
          let a = s.clone();
          host.async_action(name, move |id| {
-@@ -1304,7 +1342,10 @@ impl Sessions {
+@@ -1304,7 +1365,10 @@ impl Sessions {
          let field = |key: &str| args.field(key).map(text).filter(|s| !s.is_empty());
          let source = field("source").ok_or("Start a conversation before creating a side chat.")?;
          let id = field("id").filter(|id| plain_id(id)).unwrap_or_else(new_id);
@@ -401,6 +480,69 @@ index 03b6ff2..adddb60 100644
 +        assert!(r.width >= 12. && r.height >= 12., "{name} glyph must fit");
 +    }
 +}
+diff --git a/apps/zgx/ui/account/sessions.luau b/apps/zgx/ui/account/sessions.luau
+index e8b6d66..93720b1 100644
+--- a/apps/zgx/ui/account/sessions.luau
++++ b/apps/zgx/ui/account/sessions.luau
+@@ -1,3 +1,4 @@
++local toast = require("@ds/toast")
+ local M = {}
+ 
+ export type Chat = {
+@@ -137,7 +138,12 @@ function M.ran_on(c: { [string]: any }): string?
+ end
+ 
+ function M.archive(id: string)
+-	ui.call("sessions.archive", id):after(function() end, quietly())
++	ui.call("sessions.archive", id):after(function()
++        toast.show {
++            key="moon-archive-"..id, title = "Chat archived", duration = 8000,
++            action = {label="Undo",run=function() M.unarchive(id) end},
++        }
++    end, quietly())
+ end
+ 
+ function M.unarchive(id: string)
+@@ -172,8 +178,38 @@ end
+ function M.link(id: string): any
+ 	return ui.call("sessions.link", id)
+ end
++-- Delay a whole selection as one operation, including bulk deletion in Archive.
++local deleting: any = nil
+ function M.delete(id: string): any
+-	return ui.call("sessions.delete", id)
++    if not deleting then
++        local batch: any = {}
++        deleting = batch
++        local function finish(cancel: boolean)
++            if deleting ~= batch then return end
++            deleting = nil
++            toast.dismiss(batch.toast)
++            for chat, cb in batch.items do
++                if cancel then
++                    if cb.done then cb.done() end
++                else
++                    ui.call("sessions.delete",chat):after(cb.done or function() end,cb.failed or quietly())
++                end
++            end
++        end
++        batch.items = {}
++        batch.toast = toast.show {
++            key="moon-delete", title="Chat deletion pending", duration=0,
++            body="Undo within 8 seconds to keep the selected chats.",
++            action={label="Undo",run=function() finish(true) end},
++        }
++        batch.finish = finish
++    end
++    local batch = deleting
++    if batch.cancel then batch.cancel() end
++    batch.cancel=ui.after(8000,function() batch.finish(false) end)
++    local callbacks: any = {}
++    batch.items[id]=callbacks
++    return {after=function(_,done,failed) callbacks.done=done callbacks.failed=failed end}
+ end
+ 
+ function M.deleted_with(id: string): any
 diff --git a/apps/zgx/ui/assets/favicons/zeron.png b/apps/zgx/ui/assets/favicons/zeron.png
 index 4a131988a00ae866bbd95078a30688dc982c3563..3fe74a86eddd810d2a577143d68a530ac30cbe41 100644
 GIT binary patch
@@ -568,10 +710,27 @@ index 11cf8cb..78d8e26 100644
 -<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs></defs><path fill="#141418" d="M289.41,369.31 L289.36,384.72 L289.24,390.73 L289.04,395.26 L288.75,399.03 L288.38,402.30 L287.92,405.20 L287.38,407.83 L286.76,410.22 L286.05,412.42 L285.25,414.44 L284.36,416.32 L283.38,418.06 L282.30,419.67 L281.13,421.16 L279.85,422.54 L278.47,423.82 L276.98,424.99 L275.37,426.07 L273.63,427.05 L271.76,427.94 L269.73,428.74 L267.53,429.45 L265.14,430.07 L262.51,430.61 L259.61,431.07 L256.34,431.44 L252.58,431.73 L248.04,431.93 L242.03,432.05 L226.62,432.09 L211.21,432.05 L205.20,431.93 L200.67,431.73 L196.90,431.44 L193.64,431.07 L190.73,430.61 L188.11,430.07 L185.72,429.45 L183.52,428.74 L181.49,427.94 L179.61,427.05 L177.88,426.07 L176.27,424.99 L174.77,423.82 L173.39,422.54 L172.12,421.16 L170.94,419.67 L169.87,418.06 L168.89,416.32 L168.00,414.44 L167.20,412.42 L166.49,410.22 L165.86,407.83 L165.32,405.20 L164.87,402.30 L164.50,399.03 L164.21,395.26 L164.00,390.73 L163.88,384.72 L163.84,369.31 L163.88,353.90 L164.00,347.89 L164.21,343.36 L164.50,339.59 L164.87,336.33 L165.32,333.42 L165.86,330.80 L166.49,328.40 L167.20,326.21 L168.00,324.18 L168.89,322.30 L169.87,320.56 L170.94,318.95 L172.12,317.46 L173.39,316.08 L174.77,314.80 L176.27,313.63 L177.88,312.56 L179.61,311.57 L181.49,310.68 L183.52,309.89 L185.72,309.17 L188.11,308.55 L190.73,308.01 L193.64,307.56 L196.90,307.19 L200.67,306.90 L205.20,306.69 L211.21,306.57 L226.62,306.53 L242.03,306.57 L248.04,306.69 L252.58,306.90 L256.34,307.19 L259.61,307.56 L262.51,308.01 L265.14,308.55 L267.53,309.17 L269.73,309.89 L271.76,310.68 L273.63,311.57 L275.37,312.56 L276.98,313.63 L278.47,314.80 L279.85,316.08 L281.13,317.46 L282.30,318.95 L283.38,320.56 L284.36,322.30 L285.25,324.18 L286.05,326.21 L286.76,328.40 L287.38,330.80 L287.92,333.42 L288.38,336.33 L288.75,339.59 L289.04,343.36 L289.24,347.89 L289.36,353.90 Z M432.09,369.31 L432.05,384.72 L431.93,390.73 L431.73,395.26 L431.44,399.03 L431.07,402.30 L430.61,405.20 L430.07,407.83 L429.45,410.22 L428.74,412.42 L427.94,414.44 L427.05,416.32 L426.07,418.06 L424.99,419.67 L423.82,421.16 L422.54,422.54 L421.16,423.82 L419.67,424.99 L418.06,426.07 L416.32,427.05 L414.44,427.94 L412.42,428.74 L410.22,429.45 L407.83,430.07 L405.20,430.61 L402.30,431.07 L399.03,431.44 L395.26,431.73 L390.73,431.93 L384.72,432.05 L369.31,432.09 L353.90,432.05 L347.89,431.93 L343.36,431.73 L339.59,431.44 L336.33,431.07 L333.42,430.61 L330.80,430.07 L328.40,429.45 L326.21,428.74 L324.18,427.94 L322.30,427.05 L320.56,426.07 L318.95,424.99 L317.46,423.82 L316.08,422.54 L314.80,421.16 L313.63,419.67 L312.56,418.06 L311.57,416.32 L310.68,414.44 L309.89,412.42 L309.17,410.22 L308.55,407.83 L308.01,405.20 L307.56,402.30 L307.19,399.03 L306.90,395.26 L306.69,390.73 L306.57,384.72 L306.53,369.31 L306.57,353.90 L306.69,347.89 L306.90,343.36 L307.19,339.59 L307.56,336.33 L308.01,333.42 L308.55,330.80 L309.17,328.40 L309.89,326.21 L310.68,324.18 L311.57,322.30 L312.56,320.56 L313.63,318.95 L314.80,317.46 L316.08,316.08 L317.46,314.80 L318.95,313.63 L320.56,312.56 L322.30,311.57 L324.18,310.68 L326.21,309.89 L328.40,309.17 L330.80,308.55 L333.42,308.01 L336.33,307.56 L339.59,307.19 L343.36,306.90 L347.89,306.69 L353.90,306.57 L369.31,306.53 L384.72,306.57 L390.73,306.69 L395.26,306.90 L399.03,307.19 L402.30,307.56 L405.20,308.01 L407.83,308.55 L410.22,309.17 L412.42,309.89 L414.44,310.68 L416.32,311.57 L418.06,312.56 L419.67,313.63 L421.16,314.80 L422.54,316.08 L423.82,317.46 L424.99,318.95 L426.07,320.56 L427.05,322.30 L427.94,324.18 L428.74,326.21 L429.45,328.40 L430.07,330.80 L430.61,333.42 L431.07,336.33 L431.44,339.59 L431.73,343.36 L431.93,347.89 L432.05,353.90 Z M574.78,369.31 L574.74,384.72 L574.62,390.73 L574.41,395.26 L574.13,399.03 L573.75,402.30 L573.30,405.20 L572.76,407.83 L572.14,410.22 L571.43,412.42 L570.63,414.44 L569.74,416.32 L568.76,418.06 L567.68,419.67 L566.51,421.16 L565.23,422.54 L563.85,423.82 L562.36,424.99 L560.75,426.07 L559.01,427.05 L557.13,427.94 L555.11,428.74 L552.91,429.45 L550.51,430.07 L547.89,430.61 L544.98,431.07 L541.72,431.44 L537.95,431.73 L533.42,431.93 L527.41,432.05 L512.00,432.09 L496.59,432.05 L490.58,431.93 L486.05,431.73 L482.28,431.44 L479.02,431.07 L476.11,430.61 L473.49,430.07 L471.09,429.45 L468.89,428.74 L466.87,427.94 L464.99,427.05 L463.25,426.07 L461.64,424.99 L460.15,423.82 L458.77,422.54 L457.49,421.16 L456.32,419.67 L455.24,418.06 L454.26,416.32 L453.37,414.44 L452.57,412.42 L451.86,410.22 L451.24,407.83 L450.70,405.20 L450.25,402.30 L449.87,399.03 L449.59,395.26 L449.38,390.73 L449.26,384.72 L449.22,369.31 L449.26,353.90 L449.38,347.89 L449.59,343.36 L449.87,339.59 L450.25,336.33 L450.70,333.42 L451.24,330.80 L451.86,328.40 L452.57,326.21 L453.37,324.18 L454.26,322.30 L455.24,320.56 L456.32,318.95 L457.49,317.46 L458.77,316.08 L460.15,314.80 L461.64,313.63 L463.25,312.56 L464.99,311.57 L466.87,310.68 L468.89,309.89 L471.09,309.17 L473.49,308.55 L476.11,308.01 L479.02,307.56 L482.28,307.19 L486.05,306.90 L490.58,306.69 L496.59,306.57 L512.00,306.53 L527.41,306.57 L533.42,306.69 L537.95,306.90 L541.72,307.19 L544.98,307.56 L547.89,308.01 L550.51,308.55 L552.91,309.17 L555.11,309.89 L557.13,310.68 L559.01,311.57 L560.75,312.56 L562.36,313.63 L563.85,314.80 L565.23,316.08 L566.51,317.46 L567.68,318.95 L568.76,320.56 L569.74,322.30 L570.63,324.18 L571.43,326.21 L572.14,328.40 L572.76,330.80 L573.30,333.42 L573.75,336.33 L574.13,339.59 L574.41,343.36 L574.62,347.89 L574.74,353.90 Z M860.16,369.31 L860.12,384.72 L860.00,390.73 L859.79,395.26 L859.50,399.03 L859.13,402.30 L858.68,405.20 L858.14,407.83 L857.51,410.22 L856.80,412.42 L856.00,414.44 L855.11,416.32 L854.13,418.06 L853.06,419.67 L851.88,421.16 L850.61,422.54 L849.23,423.82 L847.73,424.99 L846.12,426.07 L844.39,427.05 L842.51,427.94 L840.48,428.74 L838.28,429.45 L835.89,430.07 L833.27,430.61 L830.36,431.07 L827.10,431.44 L823.33,431.73 L818.80,431.93 L812.79,432.05 L797.38,432.09 L781.97,432.05 L775.96,431.93 L771.42,431.73 L767.66,431.44 L764.39,431.07 L761.49,430.61 L758.86,430.07 L756.47,429.45 L754.27,428.74 L752.24,427.94 L750.37,427.05 L748.63,426.07 L747.02,424.99 L745.53,423.82 L744.15,422.54 L742.87,421.16 L741.70,419.67 L740.62,418.06 L739.64,416.32 L738.75,414.44 L737.95,412.42 L737.24,410.22 L736.62,407.83 L736.08,405.20 L735.62,402.30 L735.25,399.03 L734.96,395.26 L734.76,390.73 L734.64,384.72 L734.59,369.31 L734.64,353.90 L734.76,347.89 L734.96,343.36 L735.25,339.59 L735.62,336.33 L736.08,333.42 L736.62,330.80 L737.24,328.40 L737.95,326.21 L738.75,324.18 L739.64,322.30 L740.62,320.56 L741.70,318.95 L742.87,317.46 L744.15,316.08 L745.53,314.80 L747.02,313.63 L748.63,312.56 L750.37,311.57 L752.24,310.68 L754.27,309.89 L756.47,309.17 L758.86,308.55 L761.49,308.01 L764.39,307.56 L767.66,307.19 L771.42,306.90 L775.96,306.69 L781.97,306.57 L797.38,306.53 L812.79,306.57 L818.80,306.69 L823.33,306.90 L827.10,307.19 L830.36,307.56 L833.27,308.01 L835.89,308.55 L838.28,309.17 L840.48,309.89 L842.51,310.68 L844.39,311.57 L846.12,312.56 L847.73,313.63 L849.23,314.80 L850.61,316.08 L851.88,317.46 L853.06,318.95 L854.13,320.56 L855.11,322.30 L856.00,324.18 L856.80,326.21 L857.51,328.40 L858.14,330.80 L858.68,333.42 L859.13,336.33 L859.50,339.59 L859.79,343.36 L860.00,347.89 L860.12,353.90 Z M289.41,512.00 L289.36,527.41 L289.24,533.42 L289.04,537.95 L288.75,541.72 L288.38,544.98 L287.92,547.89 L287.38,550.51 L286.76,552.91 L286.05,555.11 L285.25,557.13 L284.36,559.01 L283.38,560.75 L282.30,562.36 L281.13,563.85 L279.85,565.23 L278.47,566.51 L276.98,567.68 L275.37,568.76 L273.63,569.74 L271.76,570.63 L269.73,571.43 L267.53,572.14 L265.14,572.76 L262.51,573.30 L259.61,573.75 L256.34,574.13 L252.58,574.41 L248.04,574.62 L242.03,574.74 L226.62,574.78 L211.21,574.74 L205.20,574.62 L200.67,574.41 L196.90,574.13 L193.64,573.75 L190.73,573.30 L188.11,572.76 L185.72,572.14 L183.52,571.43 L181.49,570.63 L179.61,569.74 L177.88,568.76 L176.27,567.68 L174.77,566.51 L173.39,565.23 L172.12,563.85 L170.94,562.36 L169.87,560.75 L168.89,559.01 L168.00,557.13 L167.20,555.11 L166.49,552.91 L165.86,550.51 L165.32,547.89 L164.87,544.98 L164.50,541.72 L164.21,537.95 L164.00,533.42 L163.88,527.41 L163.84,512.00 L163.88,496.59 L164.00,490.58 L164.21,486.05 L164.50,482.28 L164.87,479.02 L165.32,476.11 L165.86,473.49 L166.49,471.09 L167.20,468.89 L168.00,466.87 L168.89,464.99 L169.87,463.25 L170.94,461.64 L172.12,460.15 L173.39,458.77 L174.77,457.49 L176.27,456.32 L177.88,455.24 L179.61,454.26 L181.49,453.37 L183.52,452.57 L185.72,451.86 L188.11,451.24 L190.73,450.70 L193.64,450.25 L196.90,449.87 L200.67,449.59 L205.20,449.38 L211.21,449.26 L226.62,449.22 L242.03,449.26 L248.04,449.38 L252.58,449.59 L256.34,449.87 L259.61,450.25 L262.51,450.70 L265.14,451.24 L267.53,451.86 L269.73,452.57 L271.76,453.37 L273.63,454.26 L275.37,455.24 L276.98,456.32 L278.47,457.49 L279.85,458.77 L281.13,460.15 L282.30,461.64 L283.38,463.25 L284.36,464.99 L285.25,466.87 L286.05,468.89 L286.76,471.09 L287.38,473.49 L287.92,476.11 L288.38,479.02 L288.75,482.28 L289.04,486.05 L289.24,490.58 L289.36,496.59 Z M432.09,512.00 L432.05,527.41 L431.93,533.42 L431.73,537.95 L431.44,541.72 L431.07,544.98 L430.61,547.89 L430.07,550.51 L429.45,552.91 L428.74,555.11 L427.94,557.13 L427.05,559.01 L426.07,560.75 L424.99,562.36 L423.82,563.85 L422.54,565.23 L421.16,566.51 L419.67,567.68 L418.06,568.76 L416.32,569.74 L414.44,570.63 L412.42,571.43 L410.22,572.14 L407.83,572.76 L405.20,573.30 L402.30,573.75 L399.03,574.13 L395.26,574.41 L390.73,574.62 L384.72,574.74 L369.31,574.78 L353.90,574.74 L347.89,574.62 L343.36,574.41 L339.59,574.13 L336.33,573.75 L333.42,573.30 L330.80,572.76 L328.40,572.14 L326.21,571.43 L324.18,570.63 L322.30,569.74 L320.56,568.76 L318.95,567.68 L317.46,566.51 L316.08,565.23 L314.80,563.85 L313.63,562.36 L312.56,560.75 L311.57,559.01 L310.68,557.13 L309.89,555.11 L309.17,552.91 L308.55,550.51 L308.01,547.89 L307.56,544.98 L307.19,541.72 L306.90,537.95 L306.69,533.42 L306.57,527.41 L306.53,512.00 L306.57,496.59 L306.69,490.58 L306.90,486.05 L307.19,482.28 L307.56,479.02 L308.01,476.11 L308.55,473.49 L309.17,471.09 L309.89,468.89 L310.68,466.87 L311.57,464.99 L312.56,463.25 L313.63,461.64 L314.80,460.15 L316.08,458.77 L317.46,457.49 L318.95,456.32 L320.56,455.24 L322.30,454.26 L324.18,453.37 L326.21,452.57 L328.40,451.86 L330.80,451.24 L333.42,450.70 L336.33,450.25 L339.59,449.87 L343.36,449.59 L347.89,449.38 L353.90,449.26 L369.31,449.22 L384.72,449.26 L390.73,449.38 L395.26,449.59 L399.03,449.87 L402.30,450.25 L405.20,450.70 L407.83,451.24 L410.22,451.86 L412.42,452.57 L414.44,453.37 L416.32,454.26 L418.06,455.24 L419.67,456.32 L421.16,457.49 L422.54,458.77 L423.82,460.15 L424.99,461.64 L426.07,463.25 L427.05,464.99 L427.94,466.87 L428.74,468.89 L429.45,471.09 L430.07,473.49 L430.61,476.11 L431.07,479.02 L431.44,482.28 L431.73,486.05 L431.93,490.58 L432.05,496.59 Z M717.47,512.00 L717.43,527.41 L717.31,533.42 L717.10,537.95 L716.81,541.72 L716.44,544.98 L715.99,547.89 L715.45,550.51 L714.83,552.91 L714.11,555.11 L713.32,557.13 L712.43,559.01 L711.44,560.75 L710.37,562.36 L709.20,563.85 L707.92,565.23 L706.54,566.51 L705.05,567.68 L703.44,568.76 L701.70,569.74 L699.82,570.63 L697.79,571.43 L695.60,572.14 L693.20,572.76 L690.58,573.30 L687.67,573.75 L684.41,574.13 L680.64,574.41 L676.11,574.62 L670.10,574.74 L654.69,574.78 L639.28,574.74 L633.27,574.62 L628.74,574.41 L624.97,574.13 L621.70,573.75 L618.80,573.30 L616.17,572.76 L613.78,572.14 L611.58,571.43 L609.56,570.63 L607.68,569.74 L605.94,568.76 L604.33,567.68 L602.84,566.51 L601.46,565.23 L600.18,563.85 L599.01,562.36 L597.93,560.75 L596.95,559.01 L596.06,557.13 L595.26,555.11 L594.55,552.91 L593.93,550.51 L593.39,547.89 L592.93,544.98 L592.56,541.72 L592.27,537.95 L592.07,533.42 L591.95,527.41 L591.91,512.00 L591.95,496.59 L592.07,490.58 L592.27,486.05 L592.56,482.28 L592.93,479.02 L593.39,476.11 L593.93,473.49 L594.55,471.09 L595.26,468.89 L596.06,466.87 L596.95,464.99 L597.93,463.25 L599.01,461.64 L600.18,460.15 L601.46,458.77 L602.84,457.49 L604.33,456.32 L605.94,455.24 L607.68,454.26 L609.56,453.37 L611.58,452.57 L613.78,451.86 L616.17,451.24 L618.80,450.70 L621.70,450.25 L624.97,449.87 L628.74,449.59 L633.27,449.38 L639.28,449.26 L654.69,449.22 L670.10,449.26 L676.11,449.38 L680.64,449.59 L684.41,449.87 L687.67,450.25 L690.58,450.70 L693.20,451.24 L695.60,451.86 L697.79,452.57 L699.82,453.37 L701.70,454.26 L703.44,455.24 L705.05,456.32 L706.54,457.49 L707.92,458.77 L709.20,460.15 L710.37,461.64 L711.44,463.25 L712.43,464.99 L713.32,466.87 L714.11,468.89 L714.83,471.09 L715.45,473.49 L715.99,476.11 L716.44,479.02 L716.81,482.28 L717.10,486.05 L717.31,490.58 L717.43,496.59 Z M860.16,512.00 L860.12,527.41 L860.00,533.42 L859.79,537.95 L859.50,541.72 L859.13,544.98 L858.68,547.89 L858.14,550.51 L857.51,552.91 L856.80,555.11 L856.00,557.13 L855.11,559.01 L854.13,560.75 L853.06,562.36 L851.88,563.85 L850.61,565.23 L849.23,566.51 L847.73,567.68 L846.12,568.76 L844.39,569.74 L842.51,570.63 L840.48,571.43 L838.28,572.14 L835.89,572.76 L833.27,573.30 L830.36,573.75 L827.10,574.13 L823.33,574.41 L818.80,574.62 L812.79,574.74 L797.38,574.78 L781.97,574.74 L775.96,574.62 L771.42,574.41 L767.66,574.13 L764.39,573.75 L761.49,573.30 L758.86,572.76 L756.47,572.14 L754.27,571.43 L752.24,570.63 L750.37,569.74 L748.63,568.76 L747.02,567.68 L745.53,566.51 L744.15,565.23 L742.87,563.85 L741.70,562.36 L740.62,560.75 L739.64,559.01 L738.75,557.13 L737.95,555.11 L737.24,552.91 L736.62,550.51 L736.08,547.89 L735.62,544.98 L735.25,541.72 L734.96,537.95 L734.76,533.42 L734.64,527.41 L734.59,512.00 L734.64,496.59 L734.76,490.58 L734.96,486.05 L735.25,482.28 L735.62,479.02 L736.08,476.11 L736.62,473.49 L737.24,471.09 L737.95,468.89 L738.75,466.87 L739.64,464.99 L740.62,463.25 L741.70,461.64 L742.87,460.15 L744.15,458.77 L745.53,457.49 L747.02,456.32 L748.63,455.24 L750.37,454.26 L752.24,453.37 L754.27,452.57 L756.47,451.86 L758.86,451.24 L761.49,450.70 L764.39,450.25 L767.66,449.87 L771.42,449.59 L775.96,449.38 L781.97,449.26 L797.38,449.22 L812.79,449.26 L818.80,449.38 L823.33,449.59 L827.10,449.87 L830.36,450.25 L833.27,450.70 L835.89,451.24 L838.28,451.86 L840.48,452.57 L842.51,453.37 L844.39,454.26 L846.12,455.24 L847.73,456.32 L849.23,457.49 L850.61,458.77 L851.88,460.15 L853.06,461.64 L854.13,463.25 L855.11,464.99 L856.00,466.87 L856.80,468.89 L857.51,471.09 L858.14,473.49 L858.68,476.11 L859.13,479.02 L859.50,482.28 L859.79,486.05 L860.00,490.58 L860.12,496.59 Z M289.41,654.69 L289.36,670.10 L289.24,676.11 L289.04,680.64 L288.75,684.41 L288.38,687.67 L287.92,690.58 L287.38,693.20 L286.76,695.60 L286.05,697.79 L285.25,699.82 L284.36,701.70 L283.38,703.44 L282.30,705.05 L281.13,706.54 L279.85,707.92 L278.47,709.20 L276.98,710.37 L275.37,711.44 L273.63,712.43 L271.76,713.32 L269.73,714.11 L267.53,714.83 L265.14,715.45 L262.51,715.99 L259.61,716.44 L256.34,716.81 L252.58,717.10 L248.04,717.31 L242.03,717.43 L226.62,717.47 L211.21,717.43 L205.20,717.31 L200.67,717.10 L196.90,716.81 L193.64,716.44 L190.73,715.99 L188.11,715.45 L185.72,714.83 L183.52,714.11 L181.49,713.32 L179.61,712.43 L177.88,711.44 L176.27,710.37 L174.77,709.20 L173.39,707.92 L172.12,706.54 L170.94,705.05 L169.87,703.44 L168.89,701.70 L168.00,699.82 L167.20,697.79 L166.49,695.60 L165.86,693.20 L165.32,690.58 L164.87,687.67 L164.50,684.41 L164.21,680.64 L164.00,676.11 L163.88,670.10 L163.84,654.69 L163.88,639.28 L164.00,633.27 L164.21,628.74 L164.50,624.97 L164.87,621.70 L165.32,618.80 L165.86,616.17 L166.49,613.78 L167.20,611.58 L168.00,609.56 L168.89,607.68 L169.87,605.94 L170.94,604.33 L172.12,602.84 L173.39,601.46 L174.77,600.18 L176.27,599.01 L177.88,597.93 L179.61,596.95 L181.49,596.06 L183.52,595.26 L185.72,594.55 L188.11,593.93 L190.73,593.39 L193.64,592.93 L196.90,592.56 L200.67,592.27 L205.20,592.07 L211.21,591.95 L226.62,591.91 L242.03,591.95 L248.04,592.07 L252.58,592.27 L256.34,592.56 L259.61,592.93 L262.51,593.39 L265.14,593.93 L267.53,594.55 L269.73,595.26 L271.76,596.06 L273.63,596.95 L275.37,597.93 L276.98,599.01 L278.47,600.18 L279.85,601.46 L281.13,602.84 L282.30,604.33 L283.38,605.94 L284.36,607.68 L285.25,609.56 L286.05,611.58 L286.76,613.78 L287.38,616.17 L287.92,618.80 L288.38,621.70 L288.75,624.97 L289.04,628.74 L289.24,633.27 L289.36,639.28 Z M574.78,654.69 L574.74,670.10 L574.62,676.11 L574.41,680.64 L574.13,684.41 L573.75,687.67 L573.30,690.58 L572.76,693.20 L572.14,695.60 L571.43,697.79 L570.63,699.82 L569.74,701.70 L568.76,703.44 L567.68,705.05 L566.51,706.54 L565.23,707.92 L563.85,709.20 L562.36,710.37 L560.75,711.44 L559.01,712.43 L557.13,713.32 L555.11,714.11 L552.91,714.83 L550.51,715.45 L547.89,715.99 L544.98,716.44 L541.72,716.81 L537.95,717.10 L533.42,717.31 L527.41,717.43 L512.00,717.47 L496.59,717.43 L490.58,717.31 L486.05,717.10 L482.28,716.81 L479.02,716.44 L476.11,715.99 L473.49,715.45 L471.09,714.83 L468.89,714.11 L466.87,713.32 L464.99,712.43 L463.25,711.44 L461.64,710.37 L460.15,709.20 L458.77,707.92 L457.49,706.54 L456.32,705.05 L455.24,703.44 L454.26,701.70 L453.37,699.82 L452.57,697.79 L451.86,695.60 L451.24,693.20 L450.70,690.58 L450.25,687.67 L449.87,684.41 L449.59,680.64 L449.38,676.11 L449.26,670.10 L449.22,654.69 L449.26,639.28 L449.38,633.27 L449.59,628.74 L449.87,624.97 L450.25,621.70 L450.70,618.80 L451.24,616.17 L451.86,613.78 L452.57,611.58 L453.37,609.56 L454.26,607.68 L455.24,605.94 L456.32,604.33 L457.49,602.84 L458.77,601.46 L460.15,600.18 L461.64,599.01 L463.25,597.93 L464.99,596.95 L466.87,596.06 L468.89,595.26 L471.09,594.55 L473.49,593.93 L476.11,593.39 L479.02,592.93 L482.28,592.56 L486.05,592.27 L490.58,592.07 L496.59,591.95 L512.00,591.91 L527.41,591.95 L533.42,592.07 L537.95,592.27 L541.72,592.56 L544.98,592.93 L547.89,593.39 L550.51,593.93 L552.91,594.55 L555.11,595.26 L557.13,596.06 L559.01,596.95 L560.75,597.93 L562.36,599.01 L563.85,600.18 L565.23,601.46 L566.51,602.84 L567.68,604.33 L568.76,605.94 L569.74,607.68 L570.63,609.56 L571.43,611.58 L572.14,613.78 L572.76,616.17 L573.30,618.80 L573.75,621.70 L574.13,624.97 L574.41,628.74 L574.62,633.27 L574.74,639.28 Z M717.47,654.69 L717.43,670.10 L717.31,676.11 L717.10,680.64 L716.81,684.41 L716.44,687.67 L715.99,690.58 L715.45,693.20 L714.83,695.60 L714.11,697.79 L713.32,699.82 L712.43,701.70 L711.44,703.44 L710.37,705.05 L709.20,706.54 L707.92,707.92 L706.54,709.20 L705.05,710.37 L703.44,711.44 L701.70,712.43 L699.82,713.32 L697.79,714.11 L695.60,714.83 L693.20,715.45 L690.58,715.99 L687.67,716.44 L684.41,716.81 L680.64,717.10 L676.11,717.31 L670.10,717.43 L654.69,717.47 L639.28,717.43 L633.27,717.31 L628.74,717.10 L624.97,716.81 L621.70,716.44 L618.80,715.99 L616.17,715.45 L613.78,714.83 L611.58,714.11 L609.56,713.32 L607.68,712.43 L605.94,711.44 L604.33,710.37 L602.84,709.20 L601.46,707.92 L600.18,706.54 L599.01,705.05 L597.93,703.44 L596.95,701.70 L596.06,699.82 L595.26,697.79 L594.55,695.60 L593.93,693.20 L593.39,690.58 L592.93,687.67 L592.56,684.41 L592.27,680.64 L592.07,676.11 L591.95,670.10 L591.91,654.69 L591.95,639.28 L592.07,633.27 L592.27,628.74 L592.56,624.97 L592.93,621.70 L593.39,618.80 L593.93,616.17 L594.55,613.78 L595.26,611.58 L596.06,609.56 L596.95,607.68 L597.93,605.94 L599.01,604.33 L600.18,602.84 L601.46,601.46 L602.84,600.18 L604.33,599.01 L605.94,597.93 L607.68,596.95 L609.56,596.06 L611.58,595.26 L613.78,594.55 L616.17,593.93 L618.80,593.39 L621.70,592.93 L624.97,592.56 L628.74,592.27 L633.27,592.07 L639.28,591.95 L654.69,591.91 L670.10,591.95 L676.11,592.07 L680.64,592.27 L684.41,592.56 L687.67,592.93 L690.58,593.39 L693.20,593.93 L695.60,594.55 L697.79,595.26 L699.82,596.06 L701.70,596.95 L703.44,597.93 L705.05,599.01 L706.54,600.18 L707.92,601.46 L709.20,602.84 L710.37,604.33 L711.44,605.94 L712.43,607.68 L713.32,609.56 L714.11,611.58 L714.83,613.78 L715.45,616.17 L715.99,618.80 L716.44,621.70 L716.81,624.97 L717.10,628.74 L717.31,633.27 L717.43,639.28 Z M860.16,654.69 L860.12,670.10 L860.00,676.11 L859.79,680.64 L859.50,684.41 L859.13,687.67 L858.68,690.58 L858.14,693.20 L857.51,695.60 L856.80,697.79 L856.00,699.82 L855.11,701.70 L854.13,703.44 L853.06,705.05 L851.88,706.54 L850.61,707.92 L849.23,709.20 L847.73,710.37 L846.12,711.44 L844.39,712.43 L842.51,713.32 L840.48,714.11 L838.28,714.83 L835.89,715.45 L833.27,715.99 L830.36,716.44 L827.10,716.81 L823.33,717.10 L818.80,717.31 L812.79,717.43 L797.38,717.47 L781.97,717.43 L775.96,717.31 L771.42,717.10 L767.66,716.81 L764.39,716.44 L761.49,715.99 L758.86,715.45 L756.47,714.83 L754.27,714.11 L752.24,713.32 L750.37,712.43 L748.63,711.44 L747.02,710.37 L745.53,709.20 L744.15,707.92 L742.87,706.54 L741.70,705.05 L740.62,703.44 L739.64,701.70 L738.75,699.82 L737.95,697.79 L737.24,695.60 L736.62,693.20 L736.08,690.58 L735.62,687.67 L735.25,684.41 L734.96,680.64 L734.76,676.11 L734.64,670.10 L734.59,654.69 L734.64,639.28 L734.76,633.27 L734.96,628.74 L735.25,624.97 L735.62,621.70 L736.08,618.80 L736.62,616.17 L737.24,613.78 L737.95,611.58 L738.75,609.56 L739.64,607.68 L740.62,605.94 L741.70,604.33 L742.87,602.84 L744.15,601.46 L745.53,600.18 L747.02,599.01 L748.63,597.93 L750.37,596.95 L752.24,596.06 L754.27,595.26 L756.47,594.55 L758.86,593.93 L761.49,593.39 L764.39,592.93 L767.66,592.56 L771.42,592.27 L775.96,592.07 L781.97,591.95 L797.38,591.91 L812.79,591.95 L818.80,592.07 L823.33,592.27 L827.10,592.56 L830.36,592.93 L833.27,593.39 L835.89,593.93 L838.28,594.55 L840.48,595.26 L842.51,596.06 L844.39,596.95 L846.12,597.93 L847.73,599.01 L849.23,600.18 L850.61,601.46 L851.88,602.84 L853.06,604.33 L854.13,605.94 L855.11,607.68 L856.00,609.56 L856.80,611.58 L857.51,613.78 L858.14,616.17 L858.68,618.80 L859.13,621.70 L859.50,624.97 L859.79,628.74 L860.00,633.27 L860.12,639.28 Z"/></svg>
 +<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 780"><path fill="#141418" d="M475.4,71.2 A330,330 0 1 0 708.8,475.4 A245,245 0 1 1 475.4,71.2 Z"/></svg>
 diff --git a/apps/zgx/ui/ds/composer.luau b/apps/zgx/ui/ds/composer.luau
-index 8514b1f..c81c768 100644
+index 8514b1f..38ecafc 100644
 --- a/apps/zgx/ui/ds/composer.luau
 +++ b/apps/zgx/ui/ds/composer.luau
-@@ -104,7 +104,8 @@ export type Props = {
+@@ -24,6 +24,7 @@ local context_usage = require("@self/context_usage")
+ local TextMetrics = require("@self/composer_metrics")
+ local Draft = require("@self/draft_text")
+ local Layout = require("@self/composer_layout")
++local Moon = require("@self/moon")
+ local ComposerMotion = require("@self/composer_motion")
+ local EditorMenu = require("@self/editor_menu")
+ local ComposerAtoms = require("@self/composer_atoms")
+@@ -70,6 +71,8 @@ export type Props = {
+ 	on_sizes: ((sizes: Sizes) -> ())?,
+ 	value: State<string>,
+ 	placeholder: (string | Message)?,
++    suggestion: State<string?>?,
++    dismiss_suggestion: (() -> ())?,
+ 	send_with: (() -> string)?,
+ 	keep: string?,
+ 	expanded: (boolean | () -> boolean)?,
+@@ -104,7 +107,8 @@ export type Props = {
  	on_reach: ((reach: string) -> ())?,
  	reach: State<string?>?,
  	reach_default: (() -> string?)?,
@@ -581,7 +740,7 @@ index 8514b1f..c81c768 100644
  	on_stop: (() -> ())?,
  	on_escape: (() -> boolean)?,
  	on_attach: (() -> ())?,
-@@ -959,7 +960,7 @@ return ui.component(function(props: Props): Node
+@@ -959,7 +963,7 @@ return ui.component(function(props: Props): Node
  		end
  		value:set("")
  	end
@@ -590,7 +749,7 @@ index 8514b1f..c81c768 100644
  		if spoken and spoken.before_send() then
  			return
  		end
-@@ -975,7 +976,7 @@ return ui.component(function(props: Props): Node
+@@ -975,7 +979,7 @@ return ui.component(function(props: Props): Node
  			return
  		end
  		if props.on_send then
@@ -599,7 +758,7 @@ index 8514b1f..c81c768 100644
  		end
  		value:set("")
  	end
-@@ -1103,6 +1104,25 @@ return ui.component(function(props: Props): Node
+@@ -1103,6 +1107,31 @@ return ui.component(function(props: Props): Node
  		end
  	end
  
@@ -610,12 +769,18 @@ index 8514b1f..c81c768 100644
 +			draw = function(c, w, h)
 +				local x, y = w / 2, h / 2
 +				local color = if arrow then "$zeron.primary.text" else "$text.primary"
-+				local stroke = { cap = "round", join = "round" }
-+				c:line(x, y - 5, x, y + 5, color, 1.5, stroke)
 +				if arrow then
-+					local head = ui.path():move(x - 4, y - 1):line(x, y - 5):line(x + 4, y - 1)
-+					c:stroke(head, color, 1.5, stroke)
++					-- A single silhouette avoids double-stroking the tip. Give the
++					-- stem enough weight to balance the upper half at 28 px.
++					local path = ui.path():move(x, y - 6)
++						:line(x + 6, y):line(x + 4.75, y + 1.25)
++						:line(x + 1, y - 2.5):line(x + 1, y + 6)
++						:line(x - 1, y + 6):line(x - 1, y - 2.5)
++						:line(x - 4.75, y + 1.25):line(x - 6, y):close()
++					c:fill(path, color)
 +				else
++					local stroke = { cap = "round", join = "round" }
++					c:line(x, y - 5, x, y + 5, color, 1.5, stroke)
 +					c:line(x - 5, y, x + 5, y, color, 1.5, stroke)
 +				end
 +			end,
@@ -625,7 +790,7 @@ index 8514b1f..c81c768 100644
  	local attach = ui.show(dictating, Button {
  		tone = "secondary",
  		shape = "pill",
-@@ -1119,7 +1139,7 @@ return ui.component(function(props: Props): Node
+@@ -1119,7 +1148,7 @@ return ui.component(function(props: Props): Node
  		label = locale.t("ds.composer.attach"),
  		disabled = disabled,
  		on_click = props.on_attach,
@@ -634,7 +799,7 @@ index 8514b1f..c81c768 100644
  	})
  	local function side(): string
  		local below = props.menus_below
-@@ -1367,7 +1387,7 @@ return ui.component(function(props: Props): Node
+@@ -1367,7 +1396,7 @@ return ui.component(function(props: Props): Node
  			end,
  			on_press = if spoken then spoken.on_send_press else nil,
  			on_click = send,
@@ -643,7 +808,7 @@ index 8514b1f..c81c768 100644
  		}
  	end
  	local send_button = ui.show(
-@@ -1626,8 +1646,12 @@ return ui.component(function(props: Props): Node
+@@ -1626,8 +1655,12 @@ return ui.component(function(props: Props): Node
  			local q = question()
  			if q then
  				return `question:{q.text}:{q.page or 1}:{if q.multi then 1 else 0}`
@@ -658,7 +823,91 @@ index 8514b1f..c81c768 100644
  			end
  			return nil
  		end, function(key: string): Node
-@@ -1951,7 +1975,15 @@ return ui.component(function(props: Props): Node
+@@ -1653,12 +1686,61 @@ return ui.component(function(props: Props): Node
+ 		cargo_strip,
+ 	}
+ 
++	-- Measure the label as one shaped line, without changing draft metrics.
++	local hintSize = ui.use_state({ text = "", width = 0 })
++	local briefSize = ui.use_state({ text = "", width = 0 })
++	local candidate = ui.computed(function()
++		if not props.suggestion or asking() or has_cargo() or dictating() or value:get() ~= "" then return nil end
++		return props.suggestion:get()
++	end)
++	local brief = ui.computed(function()
++		local text = candidate:get()
++		return if text then Moon.brief(text) else nil
++	end)
++	local suggestion = ui.computed(function()
++		local text = candidate:get()
++		if not text then return nil end
++		local room = target_geometry:get().text.width - 8
++		local full, short = hintSize:get(), briefSize:get()
++		-- A restored view may reuse a layout without delivering on_resize.
++		-- Keep a conservative width bound until a measurement is available.
++		local function fits(label: string, sample: any): boolean
++			if sample.text==label and sample.width>0 then return sample.width<=room end
++			local size = ui.theme.get("zeron.composer.text") or 14
++			local em = 4.5
++			for i=1,#label do
++				local c = label:sub(i,i)
++				em += if c:find("[ iljtfr%p]") then 0.43 elseif c:find("[wmA-Z]") then 0.95 else 0.67
++			end
++			return em * size <= room
++		end
++		if fits(text,full) then return text end
++		local smaller = brief:get()
++		if smaller and fits(smaller,short) then return smaller end
++		return nil
++	end)
++	local function hintLabel(source: any, measureInto: any): Node
++		return ui.text {
++			function()
++				local text = source:get()
++				return if text then text .. "   ⇥ Tab" else ""
++			end,
++			shrink = 0, wrap = false, literal = true, text_size = "$zeron.composer.text",
++			line_height = "$zeron.composer.line", color = "$text.tertiary",
++			on_resize = if measureInto then function(size: Size)
++				local text = source:peek() or ""
++				local last = measureInto:peek()
++				if last.text ~= text or last.width ~= size.w then measureInto:set({text=text,width=size.w}) end
++			end else nil,
++		}
++	end
+ 	local function placeholder(): string
+ 		if question() then
+ 			return locale.s(if picked() > 0 then "ds.composer.placeholder.answer_picked" else "ds.composer.placeholder.answer")
+ 		elseif approval() then
+ 			return locale.s("ds.composer.placeholder.instead")
+ 		end
++		if suggestion:get() then return "" end
+ 		local own = props.placeholder :: any
+ 		if own == nil then
+ 			return locale.s("ds.composer.placeholder.default")
+@@ -1919,8 +2001,19 @@ return ui.component(function(props: Props): Node
+ 						return true
+ 					end
+ 					if m.keys(e) then
+-						return true
+-					end
++                        return true
++                    end
++                    if props.suggestion and not question() and not approval() and not dictating() and not has_cargo() and value:peek()=="" and not e.shift and not e.ctrl and not e.cmd and not e.alt then
++                        local suggested=suggestion:peek()
++                        if suggested and (e.key=="Tab" or e.key=="Escape") then
++                            if props.dismiss_suggestion then props.dismiss_suggestion() end
++                            if e.key=="Tab" then
++                                value:set(suggested)
++                                ui.after(0,to_draft)
++                            end
++                            return true
++                        end
++                    end
+ 					local q = question()
+ 					if q then
+ 						local d = string.match(e.key, "^(%d)$")
+@@ -1951,7 +2044,15 @@ return ui.component(function(props: Props): Node
  						end
  						return false
  					end
@@ -675,7 +924,24 @@ index 8514b1f..c81c768 100644
  					if e.key == "Enter" and not e.shift and not enter_breaks then
  						if e.cmd and not has_text() and not has_cargo() and props.queue and props.on_queue_send then
  							local list = props.queue:peek()
-@@ -2272,7 +2304,7 @@ return ui.component(function(props: Props): Node
+@@ -1985,6 +2086,16 @@ return ui.component(function(props: Props): Node
+ 					return false
+ 				end,
+ 			}, { takes_paste = props.on_paste_image ~= nil or props.on_files ~= nil })),
++			if props.suggestion then ui.presence(function() return candidate:get() end, function()
++				return ui.row {
++					absolute = true, left = 2, top = 0, right = 0, pointer_events = "none",
++					ui.row {
++						absolute = true, left = 0, top = 0, opacity = 0, pointer_events = "none",
++						hintLabel(candidate, hintSize), hintLabel(brief, briefSize),
++					},
++					hintLabel(suggestion, nil),
++				}
++			end) else nil,
+ 		},
+ 		ui.div {
+ 			absolute = true,
+@@ -2272,7 +2383,7 @@ return ui.component(function(props: Props): Node
  				if props.usage
  					then ui.show(function(): boolean
  						local u = (props.usage :: () -> Usage?)()
@@ -736,11 +1002,54 @@ index 3cc62a1..76b8537 100644
 -	["zeron-logo"] = [==[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 780"><path fill="currentColor" d="M167.41,247.31 L167.36,262.72 L167.24,268.73 L167.04,273.26 L166.75,277.03 L166.38,280.30 L165.92,283.20 L165.38,285.83 L164.76,288.22 L164.05,290.42 L163.25,292.44 L162.36,294.32 L161.38,296.06 L160.30,297.67 L159.13,299.16 L157.85,300.54 L156.47,301.82 L154.98,302.99 L153.37,304.07 L151.63,305.05 L149.76,305.94 L147.73,306.74 L145.53,307.45 L143.14,308.07 L140.51,308.61 L137.61,309.07 L134.34,309.44 L130.58,309.73 L126.04,309.93 L120.03,310.05 L104.62,310.09 L89.21,310.05 L83.20,309.93 L78.67,309.73 L74.90,309.44 L71.64,309.07 L68.73,308.61 L66.11,308.07 L63.72,307.45 L61.52,306.74 L59.49,305.94 L57.61,305.05 L55.88,304.07 L54.27,302.99 L52.77,301.82 L51.39,300.54 L50.12,299.16 L48.94,297.67 L47.87,296.06 L46.89,294.32 L46.00,292.44 L45.20,290.42 L44.49,288.22 L43.86,285.83 L43.32,283.20 L42.87,280.30 L42.50,277.03 L42.21,273.26 L42.00,268.73 L41.88,262.72 L41.84,247.31 L41.88,231.90 L42.00,225.89 L42.21,221.36 L42.50,217.59 L42.87,214.33 L43.32,211.42 L43.86,208.80 L44.49,206.40 L45.20,204.21 L46.00,202.18 L46.89,200.30 L47.87,198.56 L48.94,196.95 L50.12,195.46 L51.39,194.08 L52.77,192.80 L54.27,191.63 L55.88,190.56 L57.61,189.57 L59.49,188.68 L61.52,187.89 L63.72,187.17 L66.11,186.55 L68.73,186.01 L71.64,185.56 L74.90,185.19 L78.67,184.90 L83.20,184.69 L89.21,184.57 L104.62,184.53 L120.03,184.57 L126.04,184.69 L130.58,184.90 L134.34,185.19 L137.61,185.56 L140.51,186.01 L143.14,186.55 L145.53,187.17 L147.73,187.89 L149.76,188.68 L151.63,189.57 L153.37,190.56 L154.98,191.63 L156.47,192.80 L157.85,194.08 L159.13,195.46 L160.30,196.95 L161.38,198.56 L162.36,200.30 L163.25,202.18 L164.05,204.21 L164.76,206.40 L165.38,208.80 L165.92,211.42 L166.38,214.33 L166.75,217.59 L167.04,221.36 L167.24,225.89 L167.36,231.90 Z M310.09,247.31 L310.05,262.72 L309.93,268.73 L309.73,273.26 L309.44,277.03 L309.07,280.30 L308.61,283.20 L308.07,285.83 L307.45,288.22 L306.74,290.42 L305.94,292.44 L305.05,294.32 L304.07,296.06 L302.99,297.67 L301.82,299.16 L300.54,300.54 L299.16,301.82 L297.67,302.99 L296.06,304.07 L294.32,305.05 L292.44,305.94 L290.42,306.74 L288.22,307.45 L285.83,308.07 L283.20,308.61 L280.30,309.07 L277.03,309.44 L273.26,309.73 L268.73,309.93 L262.72,310.05 L247.31,310.09 L231.90,310.05 L225.89,309.93 L221.36,309.73 L217.59,309.44 L214.33,309.07 L211.42,308.61 L208.80,308.07 L206.40,307.45 L204.21,306.74 L202.18,305.94 L200.30,305.05 L198.56,304.07 L196.95,302.99 L195.46,301.82 L194.08,300.54 L192.80,299.16 L191.63,297.67 L190.56,296.06 L189.57,294.32 L188.68,292.44 L187.89,290.42 L187.17,288.22 L186.55,285.83 L186.01,283.20 L185.56,280.30 L185.19,277.03 L184.90,273.26 L184.69,268.73 L184.57,262.72 L184.53,247.31 L184.57,231.90 L184.69,225.89 L184.90,221.36 L185.19,217.59 L185.56,214.33 L186.01,211.42 L186.55,208.80 L187.17,206.40 L187.89,204.21 L188.68,202.18 L189.57,200.30 L190.56,198.56 L191.63,196.95 L192.80,195.46 L194.08,194.08 L195.46,192.80 L196.95,191.63 L198.56,190.56 L200.30,189.57 L202.18,188.68 L204.21,187.89 L206.40,187.17 L208.80,186.55 L211.42,186.01 L214.33,185.56 L217.59,185.19 L221.36,184.90 L225.89,184.69 L231.90,184.57 L247.31,184.53 L262.72,184.57 L268.73,184.69 L273.26,184.90 L277.03,185.19 L280.30,185.56 L283.20,186.01 L285.83,186.55 L288.22,187.17 L290.42,187.89 L292.44,188.68 L294.32,189.57 L296.06,190.56 L297.67,191.63 L299.16,192.80 L300.54,194.08 L301.82,195.46 L302.99,196.95 L304.07,198.56 L305.05,200.30 L305.94,202.18 L306.74,204.21 L307.45,206.40 L308.07,208.80 L308.61,211.42 L309.07,214.33 L309.44,217.59 L309.73,221.36 L309.93,225.89 L310.05,231.90 Z M452.78,247.31 L452.74,262.72 L452.62,268.73 L452.41,273.26 L452.13,277.03 L451.75,280.30 L451.30,283.20 L450.76,285.83 L450.14,288.22 L449.43,290.42 L448.63,292.44 L447.74,294.32 L446.76,296.06 L445.68,297.67 L444.51,299.16 L443.23,300.54 L441.85,301.82 L440.36,302.99 L438.75,304.07 L437.01,305.05 L435.13,305.94 L433.11,306.74 L430.91,307.45 L428.51,308.07 L425.89,308.61 L422.98,309.07 L419.72,309.44 L415.95,309.73 L411.42,309.93 L405.41,310.05 L390.00,310.09 L374.59,310.05 L368.58,309.93 L364.05,309.73 L360.28,309.44 L357.02,309.07 L354.11,308.61 L351.49,308.07 L349.09,307.45 L346.89,306.74 L344.87,305.94 L342.99,305.05 L341.25,304.07 L339.64,302.99 L338.15,301.82 L336.77,300.54 L335.49,299.16 L334.32,297.67 L333.24,296.06 L332.26,294.32 L331.37,292.44 L330.57,290.42 L329.86,288.22 L329.24,285.83 L328.70,283.20 L328.25,280.30 L327.87,277.03 L327.59,273.26 L327.38,268.73 L327.26,262.72 L327.22,247.31 L327.26,231.90 L327.38,225.89 L327.59,221.36 L327.87,217.59 L328.25,214.33 L328.70,211.42 L329.24,208.80 L329.86,206.40 L330.57,204.21 L331.37,202.18 L332.26,200.30 L333.24,198.56 L334.32,196.95 L335.49,195.46 L336.77,194.08 L338.15,192.80 L339.64,191.63 L341.25,190.56 L342.99,189.57 L344.87,188.68 L346.89,187.89 L349.09,187.17 L351.49,186.55 L354.11,186.01 L357.02,185.56 L360.28,185.19 L364.05,184.90 L368.58,184.69 L374.59,184.57 L390.00,184.53 L405.41,184.57 L411.42,184.69 L415.95,184.90 L419.72,185.19 L422.98,185.56 L425.89,186.01 L428.51,186.55 L430.91,187.17 L433.11,187.89 L435.13,188.68 L437.01,189.57 L438.75,190.56 L440.36,191.63 L441.85,192.80 L443.23,194.08 L444.51,195.46 L445.68,196.95 L446.76,198.56 L447.74,200.30 L448.63,202.18 L449.43,204.21 L450.14,206.40 L450.76,208.80 L451.30,211.42 L451.75,214.33 L452.13,217.59 L452.41,221.36 L452.62,225.89 L452.74,231.90 Z M738.16,247.31 L738.12,262.72 L738.00,268.73 L737.79,273.26 L737.50,277.03 L737.13,280.30 L736.68,283.20 L736.14,285.83 L735.51,288.22 L734.80,290.42 L734.00,292.44 L733.11,294.32 L732.13,296.06 L731.06,297.67 L729.88,299.16 L728.61,300.54 L727.23,301.82 L725.73,302.99 L724.12,304.07 L722.39,305.05 L720.51,305.94 L718.48,306.74 L716.28,307.45 L713.89,308.07 L711.27,308.61 L708.36,309.07 L705.10,309.44 L701.33,309.73 L696.80,309.93 L690.79,310.05 L675.38,310.09 L659.97,310.05 L653.96,309.93 L649.42,309.73 L645.66,309.44 L642.39,309.07 L639.49,308.61 L636.86,308.07 L634.47,307.45 L632.27,306.74 L630.24,305.94 L628.37,305.05 L626.63,304.07 L625.02,302.99 L623.53,301.82 L622.15,300.54 L620.87,299.16 L619.70,297.67 L618.62,296.06 L617.64,294.32 L616.75,292.44 L615.95,290.42 L615.24,288.22 L614.62,285.83 L614.08,283.20 L613.62,280.30 L613.25,277.03 L612.96,273.26 L612.76,268.73 L612.64,262.72 L612.59,247.31 L612.64,231.90 L612.76,225.89 L612.96,221.36 L613.25,217.59 L613.62,214.33 L614.08,211.42 L614.62,208.80 L615.24,206.40 L615.95,204.21 L616.75,202.18 L617.64,200.30 L618.62,198.56 L619.70,196.95 L620.87,195.46 L622.15,194.08 L623.53,192.80 L625.02,191.63 L626.63,190.56 L628.37,189.57 L630.24,188.68 L632.27,187.89 L634.47,187.17 L636.86,186.55 L639.49,186.01 L642.39,185.56 L645.66,185.19 L649.42,184.90 L653.96,184.69 L659.97,184.57 L675.38,184.53 L690.79,184.57 L696.80,184.69 L701.33,184.90 L705.10,185.19 L708.36,185.56 L711.27,186.01 L713.89,186.55 L716.28,187.17 L718.48,187.89 L720.51,188.68 L722.39,189.57 L724.12,190.56 L725.73,191.63 L727.23,192.80 L728.61,194.08 L729.88,195.46 L731.06,196.95 L732.13,198.56 L733.11,200.30 L734.00,202.18 L734.80,204.21 L735.51,206.40 L736.14,208.80 L736.68,211.42 L737.13,214.33 L737.50,217.59 L737.79,221.36 L738.00,225.89 L738.12,231.90 Z M167.41,390.00 L167.36,405.41 L167.24,411.42 L167.04,415.95 L166.75,419.72 L166.38,422.98 L165.92,425.89 L165.38,428.51 L164.76,430.91 L164.05,433.11 L163.25,435.13 L162.36,437.01 L161.38,438.75 L160.30,440.36 L159.13,441.85 L157.85,443.23 L156.47,444.51 L154.98,445.68 L153.37,446.76 L151.63,447.74 L149.76,448.63 L147.73,449.43 L145.53,450.14 L143.14,450.76 L140.51,451.30 L137.61,451.75 L134.34,452.13 L130.58,452.41 L126.04,452.62 L120.03,452.74 L104.62,452.78 L89.21,452.74 L83.20,452.62 L78.67,452.41 L74.90,452.13 L71.64,451.75 L68.73,451.30 L66.11,450.76 L63.72,450.14 L61.52,449.43 L59.49,448.63 L57.61,447.74 L55.88,446.76 L54.27,445.68 L52.77,444.51 L51.39,443.23 L50.12,441.85 L48.94,440.36 L47.87,438.75 L46.89,437.01 L46.00,435.13 L45.20,433.11 L44.49,430.91 L43.86,428.51 L43.32,425.89 L42.87,422.98 L42.50,419.72 L42.21,415.95 L42.00,411.42 L41.88,405.41 L41.84,390.00 L41.88,374.59 L42.00,368.58 L42.21,364.05 L42.50,360.28 L42.87,357.02 L43.32,354.11 L43.86,351.49 L44.49,349.09 L45.20,346.89 L46.00,344.87 L46.89,342.99 L47.87,341.25 L48.94,339.64 L50.12,338.15 L51.39,336.77 L52.77,335.49 L54.27,334.32 L55.88,333.24 L57.61,332.26 L59.49,331.37 L61.52,330.57 L63.72,329.86 L66.11,329.24 L68.73,328.70 L71.64,328.25 L74.90,327.87 L78.67,327.59 L83.20,327.38 L89.21,327.26 L104.62,327.22 L120.03,327.26 L126.04,327.38 L130.58,327.59 L134.34,327.87 L137.61,328.25 L140.51,328.70 L143.14,329.24 L145.53,329.86 L147.73,330.57 L149.76,331.37 L151.63,332.26 L153.37,333.24 L154.98,334.32 L156.47,335.49 L157.85,336.77 L159.13,338.15 L160.30,339.64 L161.38,341.25 L162.36,342.99 L163.25,344.87 L164.05,346.89 L164.76,349.09 L165.38,351.49 L165.92,354.11 L166.38,357.02 L166.75,360.28 L167.04,364.05 L167.24,368.58 L167.36,374.59 Z M310.09,390.00 L310.05,405.41 L309.93,411.42 L309.73,415.95 L309.44,419.72 L309.07,422.98 L308.61,425.89 L308.07,428.51 L307.45,430.91 L306.74,433.11 L305.94,435.13 L305.05,437.01 L304.07,438.75 L302.99,440.36 L301.82,441.85 L300.54,443.23 L299.16,444.51 L297.67,445.68 L296.06,446.76 L294.32,447.74 L292.44,448.63 L290.42,449.43 L288.22,450.14 L285.83,450.76 L283.20,451.30 L280.30,451.75 L277.03,452.13 L273.26,452.41 L268.73,452.62 L262.72,452.74 L247.31,452.78 L231.90,452.74 L225.89,452.62 L221.36,452.41 L217.59,452.13 L214.33,451.75 L211.42,451.30 L208.80,450.76 L206.40,450.14 L204.21,449.43 L202.18,448.63 L200.30,447.74 L198.56,446.76 L196.95,445.68 L195.46,444.51 L194.08,443.23 L192.80,441.85 L191.63,440.36 L190.56,438.75 L189.57,437.01 L188.68,435.13 L187.89,433.11 L187.17,430.91 L186.55,428.51 L186.01,425.89 L185.56,422.98 L185.19,419.72 L184.90,415.95 L184.69,411.42 L184.57,405.41 L184.53,390.00 L184.57,374.59 L184.69,368.58 L184.90,364.05 L185.19,360.28 L185.56,357.02 L186.01,354.11 L186.55,351.49 L187.17,349.09 L187.89,346.89 L188.68,344.87 L189.57,342.99 L190.56,341.25 L191.63,339.64 L192.80,338.15 L194.08,336.77 L195.46,335.49 L196.95,334.32 L198.56,333.24 L200.30,332.26 L202.18,331.37 L204.21,330.57 L206.40,329.86 L208.80,329.24 L211.42,328.70 L214.33,328.25 L217.59,327.87 L221.36,327.59 L225.89,327.38 L231.90,327.26 L247.31,327.22 L262.72,327.26 L268.73,327.38 L273.26,327.59 L277.03,327.87 L280.30,328.25 L283.20,328.70 L285.83,329.24 L288.22,329.86 L290.42,330.57 L292.44,331.37 L294.32,332.26 L296.06,333.24 L297.67,334.32 L299.16,335.49 L300.54,336.77 L301.82,338.15 L302.99,339.64 L304.07,341.25 L305.05,342.99 L305.94,344.87 L306.74,346.89 L307.45,349.09 L308.07,351.49 L308.61,354.11 L309.07,357.02 L309.44,360.28 L309.73,364.05 L309.93,368.58 L310.05,374.59 Z M595.47,390.00 L595.43,405.41 L595.31,411.42 L595.10,415.95 L594.81,419.72 L594.44,422.98 L593.99,425.89 L593.45,428.51 L592.83,430.91 L592.11,433.11 L591.32,435.13 L590.43,437.01 L589.44,438.75 L588.37,440.36 L587.20,441.85 L585.92,443.23 L584.54,444.51 L583.05,445.68 L581.44,446.76 L579.70,447.74 L577.82,448.63 L575.79,449.43 L573.60,450.14 L571.20,450.76 L568.58,451.30 L565.67,451.75 L562.41,452.13 L558.64,452.41 L554.11,452.62 L548.10,452.74 L532.69,452.78 L517.28,452.74 L511.27,452.62 L506.74,452.41 L502.97,452.13 L499.70,451.75 L496.80,451.30 L494.17,450.76 L491.78,450.14 L489.58,449.43 L487.56,448.63 L485.68,447.74 L483.94,446.76 L482.33,445.68 L480.84,444.51 L479.46,443.23 L478.18,441.85 L477.01,440.36 L475.93,438.75 L474.95,437.01 L474.06,435.13 L473.26,433.11 L472.55,430.91 L471.93,428.51 L471.39,425.89 L470.93,422.98 L470.56,419.72 L470.27,415.95 L470.07,411.42 L469.95,405.41 L469.91,390.00 L469.95,374.59 L470.07,368.58 L470.27,364.05 L470.56,360.28 L470.93,357.02 L471.39,354.11 L471.93,351.49 L472.55,349.09 L473.26,346.89 L474.06,344.87 L474.95,342.99 L475.93,341.25 L477.01,339.64 L478.18,338.15 L479.46,336.77 L480.84,335.49 L482.33,334.32 L483.94,333.24 L485.68,332.26 L487.56,331.37 L489.58,330.57 L491.78,329.86 L494.17,329.24 L496.80,328.70 L499.70,328.25 L502.97,327.87 L506.74,327.59 L511.27,327.38 L517.28,327.26 L532.69,327.22 L548.10,327.26 L554.11,327.38 L558.64,327.59 L562.41,327.87 L565.67,328.25 L568.58,328.70 L571.20,329.24 L573.60,329.86 L575.79,330.57 L577.82,331.37 L579.70,332.26 L581.44,333.24 L583.05,334.32 L584.54,335.49 L585.92,336.77 L587.20,338.15 L588.37,339.64 L589.44,341.25 L590.43,342.99 L591.32,344.87 L592.11,346.89 L592.83,349.09 L593.45,351.49 L593.99,354.11 L594.44,357.02 L594.81,360.28 L595.10,364.05 L595.31,368.58 L595.43,374.59 Z M738.16,390.00 L738.12,405.41 L738.00,411.42 L737.79,415.95 L737.50,419.72 L737.13,422.98 L736.68,425.89 L736.14,428.51 L735.51,430.91 L734.80,433.11 L734.00,435.13 L733.11,437.01 L732.13,438.75 L731.06,440.36 L729.88,441.85 L728.61,443.23 L727.23,444.51 L725.73,445.68 L724.12,446.76 L722.39,447.74 L720.51,448.63 L718.48,449.43 L716.28,450.14 L713.89,450.76 L711.27,451.30 L708.36,451.75 L705.10,452.13 L701.33,452.41 L696.80,452.62 L690.79,452.74 L675.38,452.78 L659.97,452.74 L653.96,452.62 L649.42,452.41 L645.66,452.13 L642.39,451.75 L639.49,451.30 L636.86,450.76 L634.47,450.14 L632.27,449.43 L630.24,448.63 L628.37,447.74 L626.63,446.76 L625.02,445.68 L623.53,444.51 L622.15,443.23 L620.87,441.85 L619.70,440.36 L618.62,438.75 L617.64,437.01 L616.75,435.13 L615.95,433.11 L615.24,430.91 L614.62,428.51 L614.08,425.89 L613.62,422.98 L613.25,419.72 L612.96,415.95 L612.76,411.42 L612.64,405.41 L612.59,390.00 L612.64,374.59 L612.76,368.58 L612.96,364.05 L613.25,360.28 L613.62,357.02 L614.08,354.11 L614.62,351.49 L615.24,349.09 L615.95,346.89 L616.75,344.87 L617.64,342.99 L618.62,341.25 L619.70,339.64 L620.87,338.15 L622.15,336.77 L623.53,335.49 L625.02,334.32 L626.63,333.24 L628.37,332.26 L630.24,331.37 L632.27,330.57 L634.47,329.86 L636.86,329.24 L639.49,328.70 L642.39,328.25 L645.66,327.87 L649.42,327.59 L653.96,327.38 L659.97,327.26 L675.38,327.22 L690.79,327.26 L696.80,327.38 L701.33,327.59 L705.10,327.87 L708.36,328.25 L711.27,328.70 L713.89,329.24 L716.28,329.86 L718.48,330.57 L720.51,331.37 L722.39,332.26 L724.12,333.24 L725.73,334.32 L727.23,335.49 L728.61,336.77 L729.88,338.15 L731.06,339.64 L732.13,341.25 L733.11,342.99 L734.00,344.87 L734.80,346.89 L735.51,349.09 L736.14,351.49 L736.68,354.11 L737.13,357.02 L737.50,360.28 L737.79,364.05 L738.00,368.58 L738.12,374.59 Z M167.41,532.69 L167.36,548.10 L167.24,554.11 L167.04,558.64 L166.75,562.41 L166.38,565.67 L165.92,568.58 L165.38,571.20 L164.76,573.60 L164.05,575.79 L163.25,577.82 L162.36,579.70 L161.38,581.44 L160.30,583.05 L159.13,584.54 L157.85,585.92 L156.47,587.20 L154.98,588.37 L153.37,589.44 L151.63,590.43 L149.76,591.32 L147.73,592.11 L145.53,592.83 L143.14,593.45 L140.51,593.99 L137.61,594.44 L134.34,594.81 L130.58,595.10 L126.04,595.31 L120.03,595.43 L104.62,595.47 L89.21,595.43 L83.20,595.31 L78.67,595.10 L74.90,594.81 L71.64,594.44 L68.73,593.99 L66.11,593.45 L63.72,592.83 L61.52,592.11 L59.49,591.32 L57.61,590.43 L55.88,589.44 L54.27,588.37 L52.77,587.20 L51.39,585.92 L50.12,584.54 L48.94,583.05 L47.87,581.44 L46.89,579.70 L46.00,577.82 L45.20,575.79 L44.49,573.60 L43.86,571.20 L43.32,568.58 L42.87,565.67 L42.50,562.41 L42.21,558.64 L42.00,554.11 L41.88,548.10 L41.84,532.69 L41.88,517.28 L42.00,511.27 L42.21,506.74 L42.50,502.97 L42.87,499.70 L43.32,496.80 L43.86,494.17 L44.49,491.78 L45.20,489.58 L46.00,487.56 L46.89,485.68 L47.87,483.94 L48.94,482.33 L50.12,480.84 L51.39,479.46 L52.77,478.18 L54.27,477.01 L55.88,475.93 L57.61,474.95 L59.49,474.06 L61.52,473.26 L63.72,472.55 L66.11,471.93 L68.73,471.39 L71.64,470.93 L74.90,470.56 L78.67,470.27 L83.20,470.07 L89.21,469.95 L104.62,469.91 L120.03,469.95 L126.04,470.07 L130.58,470.27 L134.34,470.56 L137.61,470.93 L140.51,471.39 L143.14,471.93 L145.53,472.55 L147.73,473.26 L149.76,474.06 L151.63,474.95 L153.37,475.93 L154.98,477.01 L156.47,478.18 L157.85,479.46 L159.13,480.84 L160.30,482.33 L161.38,483.94 L162.36,485.68 L163.25,487.56 L164.05,489.58 L164.76,491.78 L165.38,494.17 L165.92,496.80 L166.38,499.70 L166.75,502.97 L167.04,506.74 L167.24,511.27 L167.36,517.28 Z M452.78,532.69 L452.74,548.10 L452.62,554.11 L452.41,558.64 L452.13,562.41 L451.75,565.67 L451.30,568.58 L450.76,571.20 L450.14,573.60 L449.43,575.79 L448.63,577.82 L447.74,579.70 L446.76,581.44 L445.68,583.05 L444.51,584.54 L443.23,585.92 L441.85,587.20 L440.36,588.37 L438.75,589.44 L437.01,590.43 L435.13,591.32 L433.11,592.11 L430.91,592.83 L428.51,593.45 L425.89,593.99 L422.98,594.44 L419.72,594.81 L415.95,595.10 L411.42,595.31 L405.41,595.43 L390.00,595.47 L374.59,595.43 L368.58,595.31 L364.05,595.10 L360.28,594.81 L357.02,594.44 L354.11,593.99 L351.49,593.45 L349.09,592.83 L346.89,592.11 L344.87,591.32 L342.99,590.43 L341.25,589.44 L339.64,588.37 L338.15,587.20 L336.77,585.92 L335.49,584.54 L334.32,583.05 L333.24,581.44 L332.26,579.70 L331.37,577.82 L330.57,575.79 L329.86,573.60 L329.24,571.20 L328.70,568.58 L328.25,565.67 L327.87,562.41 L327.59,558.64 L327.38,554.11 L327.26,548.10 L327.22,532.69 L327.26,517.28 L327.38,511.27 L327.59,506.74 L327.87,502.97 L328.25,499.70 L328.70,496.80 L329.24,494.17 L329.86,491.78 L330.57,489.58 L331.37,487.56 L332.26,485.68 L333.24,483.94 L334.32,482.33 L335.49,480.84 L336.77,479.46 L338.15,478.18 L339.64,477.01 L341.25,475.93 L342.99,474.95 L344.87,474.06 L346.89,473.26 L349.09,472.55 L351.49,471.93 L354.11,471.39 L357.02,470.93 L360.28,470.56 L364.05,470.27 L368.58,470.07 L374.59,469.95 L390.00,469.91 L405.41,469.95 L411.42,470.07 L415.95,470.27 L419.72,470.56 L422.98,470.93 L425.89,471.39 L428.51,471.93 L430.91,472.55 L433.11,473.26 L435.13,474.06 L437.01,474.95 L438.75,475.93 L440.36,477.01 L441.85,478.18 L443.23,479.46 L444.51,480.84 L445.68,482.33 L446.76,483.94 L447.74,485.68 L448.63,487.56 L449.43,489.58 L450.14,491.78 L450.76,494.17 L451.30,496.80 L451.75,499.70 L452.13,502.97 L452.41,506.74 L452.62,511.27 L452.74,517.28 Z M595.47,532.69 L595.43,548.10 L595.31,554.11 L595.10,558.64 L594.81,562.41 L594.44,565.67 L593.99,568.58 L593.45,571.20 L592.83,573.60 L592.11,575.79 L591.32,577.82 L590.43,579.70 L589.44,581.44 L588.37,583.05 L587.20,584.54 L585.92,585.92 L584.54,587.20 L583.05,588.37 L581.44,589.44 L579.70,590.43 L577.82,591.32 L575.79,592.11 L573.60,592.83 L571.20,593.45 L568.58,593.99 L565.67,594.44 L562.41,594.81 L558.64,595.10 L554.11,595.31 L548.10,595.43 L532.69,595.47 L517.28,595.43 L511.27,595.31 L506.74,595.10 L502.97,594.81 L499.70,594.44 L496.80,593.99 L494.17,593.45 L491.78,592.83 L489.58,592.11 L487.56,591.32 L485.68,590.43 L483.94,589.44 L482.33,588.37 L480.84,587.20 L479.46,585.92 L478.18,584.54 L477.01,583.05 L475.93,581.44 L474.95,579.70 L474.06,577.82 L473.26,575.79 L472.55,573.60 L471.93,571.20 L471.39,568.58 L470.93,565.67 L470.56,562.41 L470.27,558.64 L470.07,554.11 L469.95,548.10 L469.91,532.69 L469.95,517.28 L470.07,511.27 L470.27,506.74 L470.56,502.97 L470.93,499.70 L471.39,496.80 L471.93,494.17 L472.55,491.78 L473.26,489.58 L474.06,487.56 L474.95,485.68 L475.93,483.94 L477.01,482.33 L478.18,480.84 L479.46,479.46 L480.84,478.18 L482.33,477.01 L483.94,475.93 L485.68,474.95 L487.56,474.06 L489.58,473.26 L491.78,472.55 L494.17,471.93 L496.80,471.39 L499.70,470.93 L502.97,470.56 L506.74,470.27 L511.27,470.07 L517.28,469.95 L532.69,469.91 L548.10,469.95 L554.11,470.07 L558.64,470.27 L562.41,470.56 L565.67,470.93 L568.58,471.39 L571.20,471.93 L573.60,472.55 L575.79,473.26 L577.82,474.06 L579.70,474.95 L581.44,475.93 L583.05,477.01 L584.54,478.18 L585.92,479.46 L587.20,480.84 L588.37,482.33 L589.44,483.94 L590.43,485.68 L591.32,487.56 L592.11,489.58 L592.83,491.78 L593.45,494.17 L593.99,496.80 L594.44,499.70 L594.81,502.97 L595.10,506.74 L595.31,511.27 L595.43,517.28 Z M738.16,532.69 L738.12,548.10 L738.00,554.11 L737.79,558.64 L737.50,562.41 L737.13,565.67 L736.68,568.58 L736.14,571.20 L735.51,573.60 L734.80,575.79 L734.00,577.82 L733.11,579.70 L732.13,581.44 L731.06,583.05 L729.88,584.54 L728.61,585.92 L727.23,587.20 L725.73,588.37 L724.12,589.44 L722.39,590.43 L720.51,591.32 L718.48,592.11 L716.28,592.83 L713.89,593.45 L711.27,593.99 L708.36,594.44 L705.10,594.81 L701.33,595.10 L696.80,595.31 L690.79,595.43 L675.38,595.47 L659.97,595.43 L653.96,595.31 L649.42,595.10 L645.66,594.81 L642.39,594.44 L639.49,593.99 L636.86,593.45 L634.47,592.83 L632.27,592.11 L630.24,591.32 L628.37,590.43 L626.63,589.44 L625.02,588.37 L623.53,587.20 L622.15,585.92 L620.87,584.54 L619.70,583.05 L618.62,581.44 L617.64,579.70 L616.75,577.82 L615.95,575.79 L615.24,573.60 L614.62,571.20 L614.08,568.58 L613.62,565.67 L613.25,562.41 L612.96,558.64 L612.76,554.11 L612.64,548.10 L612.59,532.69 L612.64,517.28 L612.76,511.27 L612.96,506.74 L613.25,502.97 L613.62,499.70 L614.08,496.80 L614.62,494.17 L615.24,491.78 L615.95,489.58 L616.75,487.56 L617.64,485.68 L618.62,483.94 L619.70,482.33 L620.87,480.84 L622.15,479.46 L623.53,478.18 L625.02,477.01 L626.63,475.93 L628.37,474.95 L630.24,474.06 L632.27,473.26 L634.47,472.55 L636.86,471.93 L639.49,471.39 L642.39,470.93 L645.66,470.56 L649.42,470.27 L653.96,470.07 L659.97,469.95 L675.38,469.91 L690.79,469.95 L696.80,470.07 L701.33,470.27 L705.10,470.56 L708.36,470.93 L711.27,471.39 L713.89,471.93 L716.28,472.55 L718.48,473.26 L720.51,474.06 L722.39,474.95 L724.12,475.93 L725.73,477.01 L727.23,478.18 L728.61,479.46 L729.88,480.84 L731.06,482.33 L732.13,483.94 L733.11,485.68 L734.00,487.56 L734.80,489.58 L735.51,491.78 L736.14,494.17 L736.68,496.80 L737.13,499.70 L737.50,502.97 L737.79,506.74 L738.00,511.27 L738.12,517.28 Z"/></svg>]==],
 +	["zeron-logo"] = [==[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 780"><path fill="currentColor" d="M475.4,71.2 A330,330 0 1 0 708.8,475.4 A245,245 0 1 1 475.4,71.2 Z"/></svg>]==],
  }
+diff --git a/apps/zgx/ui/ds/sidebar.luau b/apps/zgx/ui/ds/sidebar.luau
+index c35ba04..d27c4e7 100644
+--- a/apps/zgx/ui/ds/sidebar.luau
++++ b/apps/zgx/ui/ds/sidebar.luau
+@@ -1,3 +1,4 @@
++local Moon = require("@self/moon")
+ local tree_line = require("@self/tree_line")
+ local Icon = require("@self/icon")
+ local Mark = require("@self/mark")
+@@ -1284,7 +1285,7 @@ return ui.component(function(props: Props): Node
+ 			gap = "$zeron.space.tight",
+ 			items = "center",
+ 			ui.show(function(): boolean
+-				return tiled() ~= nil
++				return tiled() ~= nil and not Moon.marks:get()[s.id]
+ 			end, function(): Node
+ 				return ui.presence(tiled, function(_: string): Node
+ 					local p = project_of(s.id)
+@@ -1298,9 +1299,16 @@ return ui.component(function(props: Props): Node
+ 					return Tile { label = p.name, hue = hue, src = src, emoji = emoji, size = 16, project = p.id }
+ 				end, { shrink = 0, y = OPTICAL })
+ 			end),
+-			title,
+-		}
+-		title = ui.row {
++            ui.presence(function()
++                local index = Moon.marks:get()[s.id]
++                return if index and Moon.labels[index] then tostring(index) else nil
++            end, function(n: string)
++                local mark = Moon.labels[tonumber(n) :: number]
++                return ui.text {mark[2],color=mark[3],tooltip=mark[1],text_size="$font.size.md"}
++            end),
++            title,
++        }
++        title = ui.row {
+ 			class = "session-title",
+ 			grow = 1,
+ 			min_w = 0,
 diff --git a/apps/zgx/ui/ds/transcript.luau b/apps/zgx/ui/ds/transcript.luau
-index c4f9b8a..68a062e 100644
+index c4f9b8a..8cda2db 100644
 --- a/apps/zgx/ui/ds/transcript.luau
 +++ b/apps/zgx/ui/ds/transcript.luau
-@@ -34,6 +34,7 @@ export type Message = {
+@@ -1,3 +1,4 @@
++local Moon = require("@self/moon")
+ local opened_at = 0
+ local Icon = require("@self/icon")
+ local Markdown = require("@self/markdown")
+@@ -34,6 +35,7 @@ export type Message = {
  	streaming: boolean?,
  	started: number?,
  	worked: number?,
@@ -748,7 +1057,7 @@ index c4f9b8a..68a062e 100644
  	turn_from: number?,
  	waiting: ("sending" | "working" | "failed")?,
  	since: number?,
-@@ -54,6 +55,7 @@ export type Props = {
+@@ -54,6 +56,7 @@ export type Props = {
  	on_mention: ((q: Quote.Quote) -> ())?,
  	on_attach: ((q: Quote.Quote) -> ())?,
  	on_retry: ((id: string) -> ())?,
@@ -756,7 +1065,7 @@ index c4f9b8a..68a062e 100644
  	turn_state: ((m: Message, sending: boolean) -> TurnLine?)?,
  	on_jump: (() -> ())?,
  	on_jump_width: ((w: number?) -> ())?,
-@@ -156,7 +158,7 @@ local LANE_TOP = 8
+@@ -156,7 +159,7 @@ local LANE_TOP = 8
  
  local COPIED = ui.state("transcript_copied", {} :: { [string]: boolean })
  
@@ -765,7 +1074,7 @@ index c4f9b8a..68a062e 100644
  	local mine = m.role == "user"
  	local function set_copied(on: boolean)
  		local all = table.clone(COPIED:peek())
-@@ -189,6 +191,14 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
+@@ -189,6 +192,14 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
  		items = "center",
  		justify = if mine then "end" else "start",
  		selectable = false,
@@ -780,7 +1089,16 @@ index c4f9b8a..68a062e 100644
  		ui.presence(function(): string?
  			local now = row:get()
  			return if hovered() and (now.at or now.copy) and not now.streaming then "shown" else nil
-@@ -233,6 +243,14 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
+@@ -211,7 +222,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
+ 					end,
+ 					ui.button {
+ 						label = locale.t("ds.transcript.copy_message"),
+-						tooltip = locale.s("ds.transcript.copy_message"),
++						tooltip = if mine then locale.s("ds.transcript.copy_message") else "Copy full reply as Markdown",
+ 						w = 24,
+ 						h = 24,
+ 						p = 0,
+@@ -233,6 +244,14 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
  						},
  					}
  				),
@@ -795,7 +1113,7 @@ index c4f9b8a..68a062e 100644
  				ui.row { hook = "chat.message.actions", gap = "$space.2", items = "center" },
  			}
  		end, { enter = { opacity = { 0, 1 }, duration = 150 } }),
-@@ -1189,7 +1207,7 @@ local function reply(
+@@ -1189,7 +1208,7 @@ local function reply(
  					},
  				}
  			end, { exit = { opacity = 0, duration = 160 } }),
@@ -804,7 +1122,36 @@ index c4f9b8a..68a062e 100644
  		},
  	}
  end
-@@ -2237,7 +2255,7 @@ local function Transcript(props: Props): Node
+@@ -2139,9 +2158,10 @@ local function Transcript(props: Props): Node
+ 					return SEAM_GAP
+ 				end
+ 			end
+-			return TURN_GAP
+-		end
+-		local function hovered(): boolean
++			local spacing = Moon.spacing:get()
++            return if spacing == "tight" then math.max(4,TURN_GAP-12) elseif spacing == "wide" then TURN_GAP+12 else TURN_GAP
++        end
++        local function hovered(): boolean
+ 			return hover:get() == m.id
+ 		end
+ 		if mine or m.role == "switch" then
+@@ -2180,7 +2200,13 @@ local function Transcript(props: Props): Node
+ 			w_full = true,
+ 			justify = "center",
+ 			items = "start",
+-			px = if props.side then ui.raw(props.side, "a little wider than the composer") else "$space.5",
++			px = function(): any
++				-- Keep the widest animated tick clear of text in a narrow split.
++				if props.on_rewind and Moon.rail:get() and not Moon.focus:get() then
++					return ui.raw(math.max(36, props.side or 0), "prompt rail and text clearance")
++				end
++				return if props.side then ui.raw(props.side, "a little wider than the composer") else "$space.5"
++			end,
+ 			pt = function(): number
+ 				return ui.raw(pt(), "Zeron's gaps over a message (transcript.rs top_gap_for)")
+ 			end,
+@@ -2237,7 +2263,7 @@ local function Transcript(props: Props): Node
  							pictures = props.sent_pictures,
  							find = if find_for then find_for(`{m.id}:u`) else nil,
  						},
@@ -813,6 +1160,28 @@ index c4f9b8a..68a062e 100644
  						waiting_line(state, props.on_retry, props.turn_state),
  					}
  					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+@@ -2421,8 +2447,19 @@ local function Transcript(props: Props): Node
+ 					else List(),
+ 			},
+ 		},
+-		Rail {
+-			id = "transcript-rail",
++        if props.on_rewind then ui.show(function() return Moon.rail:get() and not Moon.focus:get() end,function()
++            return Moon.Prompts(messages, list, props.session, function()
++                offset:get()
++                placed:get()
++                if at_end:get() then return count:get() end
++                local view = list:peek()
++                if not view or not view.y or not view.height then return nil end
++                local at = row_at(view.y + view.height / 2)
++                return if at then at.index:peek() else nil
++            end)
++        end) else nil,
++        Rail {
++            id = "transcript-rail",
+ 			offset = offset,
+ 			settle = function(): number
+ 				return placed:get()
 diff --git a/apps/zgx/ui/locales/en.json b/apps/zgx/ui/locales/en.json
 index 4bef342..cc541d4 100644
 --- a/apps/zgx/ui/locales/en.json
@@ -876,10 +1245,15 @@ index c855754..168fee0 100644
          "title": "你的服务器",
          "terms": "已连接 服务器 账号 登录 退出 启用 停用 工作 个人"
 diff --git a/apps/zgx/ui/screens/chat/composer.luau b/apps/zgx/ui/screens/chat/composer.luau
-index ebaa9ce..781dcd3 100644
+index ebaa9ce..fad8a27 100644
 --- a/apps/zgx/ui/screens/chat/composer.luau
 +++ b/apps/zgx/ui/screens/chat/composer.luau
-@@ -38,9 +38,11 @@ local defaults = ui.persist("chat_new_defaults", {
+@@ -1,3 +1,4 @@
++local Moon = require("@ds/moon")
+ -- The window's one composer, wired: it travels between a new chat (lifted to a little over the page's middle, opened out, its menus below) and a session (docked a
+ 
+ local ds = require("@ds")
+@@ -38,9 +39,11 @@ local defaults = ui.persist("chat_new_defaults", {
  	effort = nil :: string?,
  	fast = false,
  	options = nil :: { [string]: string }?,
@@ -893,7 +1267,7 @@ index ebaa9ce..781dcd3 100644
  	device = nil :: string?,
  	project = nil :: string?,
  	branch = nil :: string?,
-@@ -52,8 +54,17 @@ local plugin_default_seen = ui.persist("chat_new_defaults_plugin", 0)
+@@ -52,8 +55,17 @@ local plugin_default_seen = ui.persist("chat_new_defaults_plugin", 0)
  local FIELDS = { "model", "effort", "fast", "options", "access", "plan" }
  local WHERE = { "checkout", "device", "project", "branch" }
  local DRAFTED: { [string]: boolean } = { model = true, effort = true, fast = true, options = true }
@@ -911,7 +1285,20 @@ index ebaa9ce..781dcd3 100644
  	for _, m in models do
  		local h = harness or m.harness
  		harness = h
-@@ -127,10 +138,10 @@ local function Composer(): Node
+@@ -111,6 +123,12 @@ local function Composer(): Node
+ 	local snap = ui.state("chat_composer_snap", 0)
+ 	local place_snap = ui.state("chat_composer_place_snap", true)
+ 	local model_open = ui.state("chat_model_open", false)
++    ui.on_mount(function()
++        ui.invoke("chat.moon_preferred",defaults:peek().model or "")
++    end)
++    ui.effect(function()
++        if model_open:get() then ui.invoke("chat.moon_expand") end
++    end)
+ 	local function shown_new(): boolean
+ 		return form_new:get()
+ 	end
+@@ -127,10 +145,10 @@ local function Composer(): Node
  	local effort = ui.state("chat_effort", nil :: string?)
  	local fast = ui.state("chat_fast", false)
  	local options = ui.state("chat_options", {} :: { [string]: string })
@@ -924,7 +1311,7 @@ index ebaa9ce..781dcd3 100644
  	local branch = ui.state("chat_branch", nil :: string?)
  	local project = ui.state("chat_project", nil :: string?)
  	local reach = ui.state("chat_reach", nil :: string?)
-@@ -774,7 +785,7 @@ local function Composer(): Node
+@@ -774,7 +792,7 @@ local function Composer(): Node
  		end)
  	end)
  
@@ -933,7 +1320,7 @@ index ebaa9ce..781dcd3 100644
  		if editing:peek() then
  			end_edit("commit")
  			return
-@@ -826,6 +837,10 @@ local function Composer(): Node
+@@ -826,6 +844,10 @@ local function Composer(): Node
  						end
  					end
  				end, function(e: any)
@@ -944,7 +1331,7 @@ index ebaa9ce..781dcd3 100644
  					own_notice:set { tone = "danger", key = send_error_key(e), dismissable = true }
  					if shared.text:peek() == "" then
  						ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
-@@ -838,6 +853,7 @@ local function Composer(): Node
+@@ -838,6 +860,7 @@ local function Composer(): Node
  				return
  			end
  			if running:peek() then
@@ -952,7 +1339,48 @@ index ebaa9ce..781dcd3 100644
  				deliver(nil)
  				return
  			end
-@@ -1155,11 +1171,7 @@ local function Composer(): Node
+@@ -1085,7 +1108,31 @@ local function Composer(): Node
+ 		return asks.question:get() ~= nil or asks.approval:get() ~= nil or route.current:get().name == "settings" or route.current:get().name == "plugin"
+ 	end, "main")
+ 
+-	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
++    local dismissed = ui.state("moon_suggestion_dismissed", "")
++    local suggestion = ui.computed(function():string?
++        if not Moon.suggest:get() or running:get() or shared.text:get() ~= "" then return nil end
++        local s=open()
++        if not s or s.ask or (s.queue and #s.queue>0) then return nil end
++        local n=store.messages:len()
++        if n<2 then return nil end
++        local last=store.messages:at(n)
++        if not last or last.streaming or last.role~="assistant" or last.id==dismissed:get() then return nil end
++        local reply=if last.copy and last.copy~="" then last.copy else last.text
++        if not reply or reply=="" then return nil end
++        for i=n-1,math.max(1,n-12),-1 do
++            local prev=store.messages:at(i)
++            if prev and prev.role=="user" then
++                return Moon.continuation(reply,prev.text or "")
++            end
++        end
++        return nil
++    end)
++    local function dismiss()
++        local n=store.messages:len()
++        local last=if n>0 then store.messages:at(n) else nil
++        if last then dismissed:set(last.id) end
++    end
++    local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
+ 	local function composer(): Node
+ 		return ds.Composer {
+ 			dictation = dictation,
+@@ -1113,6 +1160,7 @@ local function Composer(): Node
+ 			value = shared.text,
+ 			atoms = shared.atoms,
+ 			placeholder = ui.t("chat.composer.placeholder"),
++            suggestion=suggestion, dismiss_suggestion=dismiss,
+ 			expanded = shown_new,
+ 			snap = snap,
+ 			menus_below = shown_new,
+@@ -1155,11 +1203,7 @@ local function Composer(): Node
  			on_account = accounts.on_account,
  			on_accounts_open = accounts.on_accounts_open,
  			usage = function(): ds.ComposerUsage?
@@ -965,7 +1393,7 @@ index ebaa9ce..781dcd3 100644
  			end,
  			over_art = function(): boolean
  				return shown_new() and art.showing:get()
-@@ -1212,6 +1224,7 @@ local function Composer(): Node
+@@ -1212,6 +1256,7 @@ local function Composer(): Node
  			end,
  			drop_overlay = false,
  			on_send = send,
@@ -973,7 +1401,7 @@ index ebaa9ce..781dcd3 100644
  			on_stop = function()
  				local id = session_id:peek()
  				if id then
-@@ -1547,6 +1560,7 @@ local function Composer(): Node
+@@ -1547,6 +1592,7 @@ local function Composer(): Node
  				on_drop = composer_zone.on_drop,
  				ui.show(function(): boolean
  					return not route.needs_project:get() and route.current:get().name ~= "plugin"
@@ -1436,10 +1864,15 @@ index 7f3f453..c2879ae 100644
  			},
  		},
 diff --git a/apps/zgx/ui/screens/settings/general.luau b/apps/zgx/ui/screens/settings/general.luau
-index 5791ca9..7935e31 100644
+index 5791ca9..6960743 100644
 --- a/apps/zgx/ui/screens/settings/general.luau
 +++ b/apps/zgx/ui/screens/settings/general.luau
-@@ -17,16 +17,15 @@ M.TITLE = "General"
+@@ -1,3 +1,4 @@
++local Moon = require("@ds/moon")
+ -- Settings → General: how the composer and conversations behave, where pull requests open, which model names threads, and this Mac's git settings: the shipping ap
+ 
+ local host = require("@app/screens/settings/host")
+@@ -17,16 +18,15 @@ M.TITLE = "General"
  search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"), {
  	{ key = "language", title = ui.t("settings.general.language.label"), terms = ui.t("settings.general.language.terms") },
  	{ key = "send_with", title = ui.t("settings.general.send_with.label"), terms = ui.t("settings.general.send_with.terms") },
@@ -1458,7 +1891,29 @@ index 5791ca9..7935e31 100644
  })
  
  type Credit = { enabled: boolean, cloud: boolean? }
-@@ -259,6 +258,30 @@ function M.view(): Node
+@@ -236,6 +236,21 @@ function M.view(): Node
+ 	end)
+ 	return ds.Settings.Page {
+ 		title = ui.t("settings.general.title"),
++		ds.Settings.Section {
++			title = "Conversation tools",
++			ds.Settings.Group {
++				ds.Settings.Row { label="Prompt rail", description="Hover for the prompt and reply. Click to jump or Shift+click to bookmark. Ctrl+F searches this chat.",
++					control=ds.Switch {value=Moon.rail,label="Prompt rail"} },
++				ds.Settings.Row { label="Suggest a follow-up",description="Preview the next message in the empty composer. Tab accepts, Esc dismisses. Runs locally.",
++					control=ds.Switch {value=Moon.suggest,label="Suggest a follow-up"} },
++				ds.Settings.Row { label="Message spacing",
++					control=ds.Select {value=Moon.spacing,name="Message spacing",w=140,options={{value="tight",label="Tight"},{value="default",label="Default"},{value="wide",label="Roomy"}}} },
++				ds.Settings.Row { label="Show sidebar shortcuts",description="Show plugin pages, including the local model shortcut.",
++					control=ds.Switch {value=Moon.nav,label="Sidebar shortcuts"} },
++				ds.Settings.Row { label="Focus mode",description="Hide side panels, the sidebar and the prompt rail. Turn this off here to restore your layout.",
++					control=ds.Switch {value=Moon.focus,label="Focus mode"} },
++			},
++		},
+ 		ds.Settings.Section {
+ 			ds.Settings.Group {
+ 				row("language", {
+@@ -259,6 +274,30 @@ function M.view(): Node
  					end,
  					control = ds.Select { value = prefs.send_with, name = ui.t("settings.general.send_with.label"), w = 128, options = prefs.SEND_WITH },
  				}),
@@ -1489,7 +1944,7 @@ index 5791ca9..7935e31 100644
  				row("compact_mode", {
  					label = ui.t("settings.general.compact_mode.label"),
  					description = ui.t("settings.general.compact_mode.description"),
-@@ -304,30 +327,6 @@ function M.view(): Node
+@@ -304,30 +343,6 @@ function M.view(): Node
  					description = ui.t("settings.general.hide_emails.description"),
  					control = ds.Switch { value = prefs.hide_emails, label = ui.t("settings.general.hide_emails.label") },
  				}),
@@ -1520,7 +1975,7 @@ index 5791ca9..7935e31 100644
  			},
  		},
  		ds.Settings.Section {
-@@ -398,31 +397,6 @@ function M.view(): Node
+@@ -398,31 +413,6 @@ function M.view(): Node
  					},
  				},
  				}) },
@@ -1655,6 +2110,39 @@ index a1ed240..c219c33 100644
  local asked_me = ui.state("settings_me_asked_for", "")
  ui.effect(function()
  	local u = auth.user:get()
+diff --git a/apps/zgx/ui/screens/settings/mcp.luau b/apps/zgx/ui/screens/settings/mcp.luau
+index 9db6a81..db04354 100644
+--- a/apps/zgx/ui/screens/settings/mcp.luau
++++ b/apps/zgx/ui/screens/settings/mcp.luau
+@@ -2043,8 +2043,26 @@ function M.view(): Node
+ 					ui.show(function(): boolean
+ 						return #to_add:get() > 0
+ 					end, ds.Settings.Rule()),
+-					ds.Settings.Row {
+-						label = ui.t("settings.mcp.add.custom"),
++                    ds.Settings.Row {
++                        label = "Moon computer use",
++                        description = "Windows · Each screenshot shares the foreground window with your provider. Approve each view and input separately. Cancel stops control until restart.",
++                        lead = ds.ProviderCard.disc(ds.Icon { name = "plus", size = 16 }),
++                        on_click = function()
++                            ui.call("sessions.computer_command",{}):after(function(path: string)
++                                open_add()
++                                form_kind:set("local")
++                                form_name:set("Moon computer use")
++                                form_sync:set(false)
++                                form_command:set(path)
++                                form_args:set("computer-use")
++                            end,function()
++                                ds.toast.show {title="Install Moon CLI to add computer use",tone="warning"}
++                            end)
++                        end,
++                    },
++                    ds.Settings.Rule(),
++                    ds.Settings.Row {
++                        label = ui.t("settings.mcp.add.custom"),
+ 						description = ui.t("settings.mcp.add.custom_description"),
+ 						lead = ds.ProviderCard.disc(ds.Icon { name = "plus", size = 16 }),
+ 						on_click = open_add,
 diff --git a/apps/zgx/ui/screens/settings/prefs.luau b/apps/zgx/ui/screens/settings/prefs.luau
 index a6efe29..1ce03e3 100644
 --- a/apps/zgx/ui/screens/settings/prefs.luau
@@ -1696,6 +2184,24 @@ index 63b5aa9..983ea0b 100644
  M.archive_after = ui.persist("activity_archive_after", 0)
  
  local UNDER_WAY: { [string]: boolean } = { working = true, connecting = true, waiting = true }
+diff --git a/apps/zgx/ui/screens/shell/fit.luau b/apps/zgx/ui/screens/shell/fit.luau
+index c2fd08b..9cb0fc4 100644
+--- a/apps/zgx/ui/screens/shell/fit.luau
++++ b/apps/zgx/ui/screens/shell/fit.luau
+@@ -1,3 +1,4 @@
++local Moon = require("@ds/moon")
+ -- Which columns the window has room for, Zeron's way (crates/ui shell/panel_layout.rs `horizontal_panel_fit`, shell.rs `content_split`, `right_pane_max_width`, th
+ 
+ local route = require("@app/screens/shell/route")
+@@ -75,7 +76,7 @@ local sidebar_kept = ui.state("shell_fit_sidebar_kept", nil :: number?)
+ M.current = ui.computed(function(): Fit
+ 	local vw = M.viewport:get()
+ 	registered:get()
+-	local open_sidebar = not view.collapsed:get()
++	local open_sidebar = not view.collapsed:get() and not Moon.focus:get()
+ 	local width = if preferred then preferred() else M.SIDEBAR_DEFAULT
+ 	local c = route.chat:get()
+ 	local id = if c.name == "session" then c.session elseif c.name == "plugin" then `page:{c.plugin}/{c.page}` elseif c.name == "home" then "home" else nil
 diff --git a/apps/zgx/ui/screens/shell/init.luau b/apps/zgx/ui/screens/shell/init.luau
 index 3cde876..56760c0 100644
 --- a/apps/zgx/ui/screens/shell/init.luau
@@ -1759,10 +2265,16 @@ index 3e586ba..c7c2e0d 100644
  		project = narrowed_to()
  		if project == nil then
 diff --git a/apps/zgx/ui/screens/shell/sidebar.luau b/apps/zgx/ui/screens/shell/sidebar.luau
-index 38a2132..65cce03 100644
+index 38a2132..e19531a 100644
 --- a/apps/zgx/ui/screens/shell/sidebar.luau
 +++ b/apps/zgx/ui/screens/shell/sidebar.luau
-@@ -658,13 +658,6 @@ local function foot_notes(): Node
+@@ -1,3 +1,5 @@
++local Moon = require("@ds/moon")
++local plugin_pages = ui.shared("plugins.pages", {} :: { any })
+ -- The main window's sidebar: the design system's (ds.Sidebar) on the engine's sessions (@account/sessions).
+ 
+ local ds = require("@ds")
+@@ -658,13 +660,6 @@ local function foot_notes(): Node
  				return update.Notice()
  			end, { pass = true }),
  		},
@@ -1776,7 +2288,7 @@ index 38a2132..65cce03 100644
  	}
  end
  
-@@ -789,7 +782,7 @@ local M = {}
+@@ -789,7 +784,7 @@ local M = {}
  M.user = user
  M.account = {
  	on_user = function()
@@ -1785,12 +2297,23 @@ index 38a2132..65cce03 100644
  	end,
  	user_open = function(): boolean
  		local c = route.current:get()
-@@ -1117,6 +1110,42 @@ local function menu_of(wanted: { string }): { any }?
+@@ -1117,6 +1112,53 @@ local function menu_of(wanted: { string }): { any }?
  				M.rename(ids[1])
  			end,
  		},
 +		one ~= nil and {
-+			label = "Export chat", icon = "download",
++			label = "Chat marker", icon = "pen",
++            submenu = (function()
++                local options = {}
++                for i, item in Moon.labels do
++                    table.insert(options,{label=item[2] .. "  " .. item[1],on_select=function() Moon.mark(ids[1],i) end})
++                end
++                table.insert(options,{label="Clear marker",on_select=function() Moon.mark(ids[1],nil) end})
++                return options
++            end)(),
++        },
++        one ~= nil and {
++            label = "Export chat", icon = "download",
 +			submenu = (function()
 +				local function option(label: string, format: string)
 +					return { label = label, on_select = function()
@@ -1828,6 +2351,35 @@ index 38a2132..65cce03 100644
  		not side and {
  			label = locale.s(if pinned then "shell.sidebar.menu.unpin" else "shell.sidebar.menu.pin"),
  			icon = "pin",
+@@ -1513,7 +1555,10 @@ M.Sidebar = ui.component(function(props: Props): Node
+ 		on_unarchive = function(id: string)
+ 			sessions.unarchive(id)
+ 		end,
+-		pages = ui.shared("plugins.pages", {} :: { any }),
++		pages = ui.computed(function()
++            if not Moon.nav:get() then return {} end
++            return plugin_pages:get()
++        end),
+ 		on_page = function(page: any)
+ 			route.plugin_page(page.plugin, page.id)
+ 		end,
+diff --git a/apps/zgx/ui/screens/shell/view.luau b/apps/zgx/ui/screens/shell/view.luau
+index 9d70f1f..29601e2 100644
+--- a/apps/zgx/ui/screens/shell/view.luau
++++ b/apps/zgx/ui/screens/shell/view.luau
+@@ -1,3 +1,4 @@
++local Moon = require("@ds/moon")
+ -- How the main window is laid out, as chosen: the sidebar collapsed away (kept across launches), and each session's panel open or not.
+ 
+ local route = require("@app/screens/shell/route")
+@@ -30,6 +31,7 @@ local function sharing(id: string, peek: boolean?): { string }
+ 	return { id }
+ end
+ M.files = ui.computed(function(): boolean
++    if Moon.focus:get() then return false end
+ 	local id = session()
+ 	if id == nil then
+ 		return false
 diff --git a/crates/cli/src/env.rs b/crates/cli/src/env.rs
 index 08e9482..451fc8d 100644
 --- a/crates/cli/src/env.rs
@@ -2632,7 +3184,7 @@ index 2b448d8..4d7c6b6 100644
                  .filter(|s| !s.is_empty())
                  .map(PathBuf::from),
 diff --git a/crates/engine/src/rpc.rs b/crates/engine/src/rpc.rs
-index bf1bd2c..3fd02a0 100644
+index bf1bd2c..22cccea 100644
 --- a/crates/engine/src/rpc.rs
 +++ b/crates/engine/src/rpc.rs
 @@ -52,6 +52,39 @@ struct ListModelsParams {
@@ -2848,7 +3400,7 @@ index bf1bd2c..3fd02a0 100644
  #[async_trait]
  impl RpcService for EngineRpc {
      async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
-@@ -3682,10 +3873,24 @@ impl RpcService for EngineRpc {
+@@ -3682,10 +3873,38 @@ impl RpcService for EngineRpc {
                      .map_err(|e| RpcError::Failed(e.to_string()))?;
                  RpcReply::value(&serde_json::json!({ "outcome": outcome }))
              }
@@ -2857,12 +3409,26 @@ index bf1bd2c..3fd02a0 100644
 +                    return Err(RpcError::Failed("Token usage is local to this device.".into()));
 +                }
 +                let root = self.repos.data_dir().to_owned();
-+                let report = tokio::task::spawn_blocking(move || crate::moon_usage::summary(&root))
++                let days=params["days"].as_u64().unwrap_or_default();
++                let report = tokio::task::spawn_blocking(move || crate::moon_usage::summary(&root, days))
 +                    .await.ok().and_then(Result::ok)
 +                    .ok_or_else(|| RpcError::Failed("Could not load token usage.".into()))?;
 +                RpcReply::value(&report)
 +            }
 +            "MoonTransfer" => self.moon_transfer(params),
++            "MoonCheckpoint" => {
++                if !zeron_rpc::caller().is_local(){return Err(RpcError::Failed("Local only".into()))}
++                let id=params["chat"].as_str().unwrap_or_default();
++                let chat=self.workspace.chat(id).map_err(|e|RpcError::Failed(e.to_string()))?
++                    .ok_or_else(||RpcError::Failed("Chat unavailable".into()))?;
++                if chat.device_id!=self.doc_host.device_id() || self.sessions.turn_in_flight(id) || self.sessions.holds_background_work(id) {
++                    return Err(RpcError::Failed("Wait for this local chat to finish".into()));
++                }
++                let root=self.repos.data_dir().to_owned();
++                let (folder,count)=tokio::task::spawn_blocking(move || crate::moon_rewind::checkpoint(&root,chat.cwd.as_deref().unwrap_or_default()))
++                    .await.map_err(|e|RpcError::Failed(e.to_string()))?.map_err(|e|RpcError::Failed(e.to_string()))?;
++                RpcReply::value(&serde_json::json!({"folder":folder,"count":count}))
++            }
 +            "MoonRewind" => Box::pin(self.moon_rewind(params)).await,
              methods::FORK_SIDE_CHAT => {
                  #[derive(Deserialize)]
@@ -2873,7 +3439,7 @@ index bf1bd2c..3fd02a0 100644
                      chat_id: String,
                      source_chat_id: String,
                      #[serde(default)]
-@@ -3713,7 +3918,7 @@ impl RpcService for EngineRpc {
+@@ -3713,7 +3932,7 @@ impl RpcService for EngineRpc {
                      .chat(&p.chat_id)
                      .map_err(|e| RpcError::Failed(e.to_string()))?
                  {
@@ -2882,7 +3448,7 @@ index bf1bd2c..3fd02a0 100644
                          return RpcReply::value(&existing);
                      }
                      return Err(RpcError::Failed("Chat id already exists".into()));
-@@ -3723,21 +3928,20 @@ impl RpcService for EngineRpc {
+@@ -3723,21 +3942,20 @@ impl RpcService for EngineRpc {
                      .doc()
                      .read_entries()
                      .map_err(|e| RpcError::Failed(e.to_string()))?;
@@ -2914,7 +3480,7 @@ index bf1bd2c..3fd02a0 100644
                  chat.archived = false;
                  chat.created_at = chrono::Utc::now();
                  chat.last_message_at = None;
-@@ -3751,7 +3955,13 @@ impl RpcService for EngineRpc {
+@@ -3751,7 +3969,13 @@ impl RpcService for EngineRpc {
                      .doc()
                      .read_entries()
                      .map_err(|e| RpcError::Failed(e.to_string()))?;
@@ -2929,7 +3495,7 @@ index bf1bd2c..3fd02a0 100644
                      .iter()
                      .filter(|entry| !existing.iter().any(|e| e.id == entry.id))
                  {
-@@ -3789,6 +3999,7 @@ impl RpcService for EngineRpc {
+@@ -3789,6 +4013,7 @@ impl RpcService for EngineRpc {
                      target
                          .doc()
                          .push_message(&zeron_doc::SessionMessageEntry {
@@ -2937,7 +3503,7 @@ index bf1bd2c..3fd02a0 100644
                              duration_ms: None,
                              id: marker_id.clone(),
                              role: zeron_doc::MessageRole::System,
-@@ -3806,6 +4017,7 @@ impl RpcService for EngineRpc {
+@@ -3806,6 +4031,7 @@ impl RpcService for EngineRpc {
                  }
                  self.doc_host.persist_fork(&target).map_err(failed)?;
                  self.workspace.import_chat_row(&chat).map_err(failed)?;
@@ -2945,7 +3511,7 @@ index bf1bd2c..3fd02a0 100644
                  RpcReply::value(&chat)
              }
              methods::POST_NOTIFICATION => {
-@@ -6632,6 +6844,7 @@ mod tests {
+@@ -6632,6 +6858,7 @@ mod tests {
                  device_id: "host".into(),
                  status: None,
                  continuation_of: None,
@@ -2953,7 +3519,7 @@ index bf1bd2c..3fd02a0 100644
                  duration_ms: None,
              })
              .unwrap();
-@@ -7162,6 +7375,7 @@ mod context_usage_tests {
+@@ -7162,6 +7389,7 @@ mod context_usage_tests {
                      device_id: "writer".into(),
                      status: Some(zeron_doc::MessageStatus::Streaming),
                      continuation_of: None,
@@ -2961,7 +3527,7 @@ index bf1bd2c..3fd02a0 100644
                      duration_ms: None,
                  })
                  .unwrap()
-@@ -7281,6 +7495,7 @@ mod context_usage_tests {
+@@ -7281,6 +7509,7 @@ mod context_usage_tests {
              device_id: "host".into(),
              status: Some(zeron_doc::MessageStatus::Streaming),
              continuation_of: None,
@@ -2969,7 +3535,7 @@ index bf1bd2c..3fd02a0 100644
              duration_ms: None,
          };
          handle.doc().push_message(&entry("local-before")).unwrap();
-@@ -7621,6 +7836,7 @@ mod cold_open_tests {
+@@ -7621,6 +7850,7 @@ mod cold_open_tests {
                  device_id: "host".into(),
                  status: Some(MessageStatus::Complete),
                  continuation_of: None,
@@ -2977,7 +3543,7 @@ index bf1bd2c..3fd02a0 100644
                  duration_ms: None,
              };
          }
-@@ -7647,6 +7863,7 @@ mod cold_open_tests {
+@@ -7647,6 +7877,7 @@ mod cold_open_tests {
              device_id: "host".into(),
              status: Some(MessageStatus::Complete),
              continuation_of: None,
@@ -2986,7 +3552,7 @@ index bf1bd2c..3fd02a0 100644
          }
      }
 diff --git a/crates/engine/src/sessions.rs b/crates/engine/src/sessions.rs
-index 49a4c68..b53dff6 100644
+index 49a4c68..0e14751 100644
 --- a/crates/engine/src/sessions.rs
 +++ b/crates/engine/src/sessions.rs
 @@ -384,6 +384,7 @@ struct Inner {
@@ -3181,20 +3747,27 @@ index 49a4c68..b53dff6 100644
      if !resume_state.idle && request.resume.is_some() && !carried_history {
          controls.turn.set_recovery_prompt(inner.recovery_history_prompt(
              &doc,
-@@ -6214,6 +6274,7 @@ async fn drive_run(
+@@ -6214,6 +6274,8 @@ async fn drive_run(
              message: FRESH_START_NOTICE.into(),
          });
      }
++    let mut timing = (String::new(), None::<i64>, 0i64);
 +    let mut reply_tokens = (String::new(), 0u64);
      let mut entry_id = new_id();
      let mut segment_started = now_ms();
      let mut writer: Option<SegmentWriter<'_>> = None;
-@@ -7396,6 +7457,27 @@ async fn drive_run(
+@@ -7396,6 +7458,44 @@ async fn drive_run(
              }
              continue;
          }
 +        if let AgentEvent::SessionStarted { model, .. } = &event {
 +            announced_model.clone_from(model);
++        }
++        if timing.0 != entry_id {
++            timing = (entry_id.clone(), None, 0);
++        }
++        if matches!(&event, AgentEvent::TextDelta {text} if !text.is_empty()) && timing.1.is_none(){
++            timing.1=Some(now_ms().saturating_sub(segment_started));
 +        }
 +        if let AgentEvent::Usage { input_tokens, output_tokens } = &event {
 +            // Only provider usage deltas count. Context snapshots include earlier
@@ -3205,8 +3778,19 @@ index 49a4c68..b53dff6 100644
 +                    .map(|h| h.runtime_config.request.model.clone()).unwrap_or_else(|| initial_model.clone())
 +                    .filter(|m| !m.is_empty()).unwrap_or_else(|| announced_model.clone());
 +                let (input, output) = (*input_tokens, *output_tokens);
++                let elapsed=now_ms().saturating_sub(segment_started);
++                let meter = crate::moon_usage::Meter {
++                    project: run_cwd.clone(),
++                    account: lock(&inner.runs).get(&chat_id).filter(|h| h.run_id == run_id).and_then(|h|h.credential.clone()),
++                    elapsed: if output>0 {elapsed.saturating_sub(timing.2)}else{0},
++                    first: timing.1.filter(|&ms|ms>=0 && output>0),
++                };
++                if output>0 {
++                    timing.2=elapsed;
++                    if timing.1.is_some(){timing.1=Some(-1);}
++                }
 +                if !matches!(tokio::task::spawn_blocking(move ||
-+                    crate::moon_usage::record(&root, harness_id.as_str(), &model, input, output)
++                    crate::moon_usage::record(&root, harness_id.as_str(), &model, input, output,meter)
 +                ).await, Ok(Ok(()))) {
 +                    tracing::warn!("Could not update Moon token totals");
 +                }
@@ -3217,7 +3801,7 @@ index 49a4c68..b53dff6 100644
          if let AgentEvent::ContextUsage { tokens, window } = &event {
              if let Err(err) = doc_ref.update_context_usage(*tokens, *window) {
                  tracing::warn!(%chat_id, error = %err, "context usage write failed");
-@@ -8107,6 +8189,12 @@ async fn drive_run(
+@@ -8107,6 +8207,12 @@ async fn drive_run(
                  && !inner.registry.update_pending(harness_id);
              let nothing_streamed = writer.is_none() && folded.is_empty();
              if !nothing_streamed {
@@ -3230,7 +3814,7 @@ index 49a4c68..b53dff6 100644
                  match finish_segment_returning_state(
                      doc_ref,
                      writer.take(),
-@@ -8602,6 +8690,7 @@ mod tests {
+@@ -8602,6 +8708,7 @@ mod tests {
              device_id: "test".into(),
              status: None,
              continuation_of: None,
@@ -3238,7 +3822,7 @@ index 49a4c68..b53dff6 100644
              duration_ms: None,
          })
          .unwrap();
-@@ -8643,6 +8732,7 @@ mod tests {
+@@ -8643,6 +8750,7 @@ mod tests {
                  device_id: "test".into(),
                  status: None,
                  continuation_of: None,
@@ -3246,7 +3830,7 @@ index 49a4c68..b53dff6 100644
                  duration_ms: None,
              })
              .unwrap();
-@@ -9713,6 +9803,7 @@ mod tests {
+@@ -9713,6 +9821,7 @@ mod tests {
              device_id: "d".into(),
              status: None,
              continuation_of: None,
@@ -3254,7 +3838,7 @@ index 49a4c68..b53dff6 100644
              duration_ms: None,
          };
          let entries = vec![
-@@ -10813,6 +10904,7 @@ mod tests {
+@@ -10813,6 +10922,7 @@ mod tests {
                  created_at: 1,
                  device_id: "host".into(),
                  status: Some(MessageStatus::Complete),
@@ -3262,7 +3846,7 @@ index 49a4c68..b53dff6 100644
                  duration_ms: None,
                  continuation_of: None,
              })
-@@ -11128,6 +11220,7 @@ mod tests {
+@@ -11128,6 +11238,7 @@ mod tests {
              device_id: "dev".into(),
              status: Some(zeron_doc::MessageStatus::Complete),
              continuation_of: None,
@@ -3270,7 +3854,7 @@ index 49a4c68..b53dff6 100644
              duration_ms: None,
          };
          let legacy_entry = tool_entry(
-@@ -11202,6 +11295,7 @@ mod tests {
+@@ -11202,6 +11313,7 @@ mod tests {
              device_id: "dev".into(),
              status: Some(zeron_doc::MessageStatus::Complete),
              continuation_of: None,
@@ -3278,7 +3862,7 @@ index 49a4c68..b53dff6 100644
              duration_ms: None,
          };
          journal
-@@ -11356,6 +11450,7 @@ mod tests {
+@@ -11356,6 +11468,7 @@ mod tests {
              device_id: "dev".into(),
              status: Some(zeron_doc::MessageStatus::Complete),
              continuation_of: None,
@@ -3286,7 +3870,7 @@ index 49a4c68..b53dff6 100644
              duration_ms: None,
          };
          let prompt = format_history_prompt(&[entry], "next", "intro").unwrap();
-@@ -11696,6 +11791,7 @@ mod tests {
+@@ -11696,6 +11809,7 @@ mod tests {
              device_id: "dev".into(),
              status: Some(zeron_doc::MessageStatus::Complete),
              continuation_of: None,
@@ -3615,7 +4199,7 @@ index 7127333..19b0c1d 100644
      };
      doc.push_message(&entry(
 diff --git a/crates/engine/tests/side_chats.rs b/crates/engine/tests/side_chats.rs
-index 1a14eac..c04d195 100644
+index 1a14eac..d4b891d 100644
 --- a/crates/engine/tests/side_chats.rs
 +++ b/crates/engine/tests/side_chats.rs
 @@ -53,6 +53,7 @@ impl Harness for Capture {
@@ -3626,7 +4210,7 @@ index 1a14eac..c04d195 100644
          duration_ms: None,
          id: id.into(),
          role,
-@@ -67,6 +68,338 @@ fn message(id: &str, role: MessageRole, text: &str, status: MessageStatus) -> Se
+@@ -67,6 +68,348 @@ fn message(id: &str, role: MessageRole, text: &str, status: MessageStatus) -> Se
      }
  }
  
@@ -3730,19 +4314,29 @@ index 1a14eac..c04d195 100644
 +        for _,size in {28,35,42,56} do
 +            for _,arrow in {true,false} do
 +                local left,right,top,bottom=size,0,size,0
++                local vertices={}
 +                local function point(x,y)
++                    table.insert(vertices,{x-size/2,y-size/2})
 +                    left,right=math.min(x,left),math.max(x,right)
 +                    top,bottom=math.min(y,top),math.max(y,bottom)
 +                end
 +                function ui.path()
 +                    local function put(t,x,y) point(x,y) return t end
-+                    return {move=put,line=put}
++                    return {move=put,line=put,close=function(t) return t end}
 +                end
-+                local canvas={line=function(_,a,b,x,y) point(a,b) point(x,y) end,stroke=function() end}
++                local canvas={line=function(_,a,b,x,y) point(a,b) point(x,y) end,fill=function() end}
 +                local node=symbol(arrow)
 +                assert(node.w_full and node.h_full)
 +                node.draw(canvas,size,size)
 +                assert(left+right==size and top+bottom==size and left<right and top<bottom)
++                if arrow then
++                    assert(right-left==12 and bottom-top==12)
++                    assert(vertices[1][1]==0 and vertices[1][2]==-6)
++                    for i=2,5 do
++                        local a,b=vertices[i],vertices[11-i]
++                        assert(a[1]==-b[1] and a[2]==b[2])
++                    end
++                end
 +            end
 +        end
 +    "#).exec().unwrap();

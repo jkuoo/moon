@@ -100,11 +100,19 @@ fn link(m: &fs::Metadata) -> bool {
     }
 }
 fn scan(root: &Path) -> Result<Files> {
+    let mut files = Files::new();
+    walk(root, |k, v| {
+        files.insert(k, v);
+        Ok(())
+    })?;
+    Ok(files)
+}
+fn walk(root: &Path, mut visit: impl FnMut(String, Vec<u8>) -> Result<()>) -> Result<()> {
     ensure!(
         root.is_absolute() && root.parent().is_some() && root != crate::repos::home_dir(),
         "Select a project folder."
     );
-    let mut files = Files::new();
+    let mut count = 0;
     let mut total = 0;
     let walk = ignore::WalkBuilder::new(root)
         .hidden(false)
@@ -131,12 +139,66 @@ fn scan(root: &Path) -> Result<Files> {
         ensure!(size <= MAX_FILE, "File exceeds rewind limits.");
         total += size as usize;
         ensure!(
-            total <= MAX_TREE && files.len() < 20000,
+            total <= MAX_TREE && count < 20000,
             "Project exceeds rewind limits."
         );
-        files.insert(relative, fs::read(path)?);
+        visit(relative, fs::read(path)?)?;
+        count += 1;
     }
-    Ok(files)
+    Ok(())
+}
+
+/// Manual copies are exported only on request. Never overwrite working files.
+pub(crate) fn checkpoint(data: &Path, cwd: &str) -> Result<(PathBuf, usize)> {
+    ensure!(
+        Path::new(cwd).is_absolute(),
+        "Choose a project folder first"
+    );
+    let root = Path::new(cwd).canonicalize()?;
+    let base = data.canonicalize()?;
+    ensure!(
+        !root.starts_with(&base)
+            && !base.starts_with(&root)
+            && crate::repos::home_dir().canonicalize().ok().as_ref() != Some(&root),
+        "Select a project directory."
+    );
+    let target = base.join("Moon checkpoints");
+    fs::create_dir_all(&target)?;
+    ensure!(
+        !link(&fs::symlink_metadata(&target)?),
+        "Choose a local storage folder."
+    );
+    let staging = tempfile::Builder::new()
+        .prefix("snapshot-")
+        .tempdir_in(&target)?;
+    let mut count = 0;
+    walk(&root, |name, bytes| {
+        let dest = staging.path().join(&name);
+        fs::create_dir_all(dest.parent().unwrap())?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dest)?;
+        file.write_all(&bytes)?;
+        count += 1;
+        Ok(())
+    })?;
+    Ok((staging.keep(), count))
+}
+
+// A per-chat cap prevents unbounded automatic retention without evicting an
+// existing restore point. A full cache leaves chat-only rewind available.
+fn room(dir: &Path, extra: u64, cap: u64) -> Result<()> {
+    let mut used = extra;
+    ensure!(used <= cap, "Rewind storage cap reached");
+    for item in fs::read_dir(dir)? {
+        let file = item?;
+        if file.file_name().len() == 64 && file.file_type()?.is_file() {
+            used = used.saturating_add(file.metadata()?.len());
+            ensure!(used <= cap, "Rewind storage cap reached");
+        }
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -157,39 +219,36 @@ struct Start {
 }
 impl Start {
     fn finish(self) -> Result<()> {
-        let mut after = scan(&self.root)?;
+        // Compare one file at a time. Preserve conflict detection even if another
+        // editor preserves a timestamp and writes the same number of bytes.
+        let mut before = self.files;
         let mut changes = BTreeMap::new();
-        for key in self.files.keys().chain(after.keys()) {
-            if key.ends_with(".gitignore") || key.ends_with(".ignore") {
-                ensure!(
-                    self.files.get(key) == after.get(key),
-                    "File exclusions changed."
+        let rules = |name: &str| name.ends_with(".gitignore") || name.ends_with(".ignore");
+        walk(&self.root, |name, next| {
+            let prior = before.remove(&name);
+            if prior.as_ref() != Some(&next) {
+                ensure!(!rules(&name), "File exclusions changed.");
+                changes.insert(
+                    name,
+                    Change {
+                        before: prior.map(|v| STANDARD.encode(v)),
+                        after: Some(hash(&next)),
+                    },
                 );
             }
-        }
-        for (name, bytes) in self.files {
-            let next = after.remove(&name);
-            if next.as_ref() == Some(&bytes) {
-                continue;
-            }
+            Ok(())
+        })?;
+        for (name, old) in before {
+            ensure!(!rules(&name), "File exclusions changed.");
             ensure!(
-                next.is_some() || !self.root.join(&name).try_exists()?,
+                !self.root.join(&name).try_exists()?,
                 "File no longer tracked."
             );
             changes.insert(
                 name,
                 Change {
-                    before: Some(STANDARD.encode(bytes)),
-                    after: next.map(|v| hash(&v)),
-                },
-            );
-        }
-        for (name, bytes) in after {
-            changes.insert(
-                name,
-                Change {
-                    before: None,
-                    after: Some(hash(&bytes)),
+                    before: Some(STANDARD.encode(old)),
+                    after: None,
                 },
             );
         }
@@ -203,6 +262,13 @@ impl Start {
                 changes,
             },
         )?;
+        let cap = std::env::var("MOON_REWIND_MB")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(512)
+            .saturating_mul(1 << 20);
+        let _guard = WRITER.lock().unwrap();
+        room(dir, tmp.as_file().metadata()?.len(), cap)?;
         tmp.persist_noclobber(self.path)?;
         Ok(())
     }
@@ -212,6 +278,9 @@ impl Start {
 pub(crate) struct Capture(Mutex<HashMap<String, Start>>);
 impl Capture {
     pub async fn begin(&self, data: &Path, chat: &str, message: &str, cwd: &str) {
+        if std::env::var_os("MOON_REWIND_MB").as_deref() == Some(std::ffi::OsStr::new("0")) {
+            return;
+        }
         let path = location(data, chat, message);
         let root = PathBuf::from(cwd);
         if !root.is_absolute() || data.starts_with(&root) || root.starts_with(data) || path.exists()
@@ -389,5 +458,25 @@ fn moon_rewind_files() -> Result<()> {
     assert_eq!(fs::read(&file)?, b"original");
     assert!(!root.join("new.txt").exists());
     assert!(checked(&root, "../escape").is_err());
+    Ok(())
+}
+
+#[test]
+fn moon_checkpoint_is_separate_and_bounded() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("project");
+    let data = dir.path().join("storage");
+    fs::create_dir_all(&root)?;
+    fs::create_dir_all(&data)?;
+    fs::write(root.join("ok.txt"), "v1")?;
+    fs::write(root.join(".env"), "excluded")?;
+    let (snapshot, n) = checkpoint(&data, root.to_str().unwrap())?;
+    assert_eq!(n, 1);
+    fs::write(root.join("ok.txt"), "v2")?;
+    assert_eq!(fs::read_to_string(snapshot.join("ok.txt"))?, "v1");
+    assert!(!snapshot.join(".env").exists());
+    fs::write(data.join(hash(b"sample")), b"123")?;
+    assert!(room(&data, 2, 4).is_err());
+    assert!(room(&data, 2, 5).is_ok());
     Ok(())
 }

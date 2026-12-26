@@ -60,18 +60,23 @@ impl Lighting {
             longitude: 0.78 * phase.sin(),
         }
     }
-    fn shade(&self, x: f32, y: f32) -> f32 {
-        let r2 = x * x + y * y;
-        if r2 > 1.0 {
-            return 0.0;
+    fn shade(&self, s: Sample) -> f32 {
+        let Sample {
+            x,
+            y,
+            z,
+            lat,
+            lon,
+            scale,
+        } = s;
+        if z < 0. {
+            return 0.;
         }
-        let z = (1.0 - r2).sqrt();
         let light = x * self.sun_x - y * 0.28 + z * self.sun_z;
-        let lon = x.atan2(z) + self.longitude;
-        let lat = y.asin();
+        let lon = lon + self.longitude;
         let rock = (lon * 22.0 + lat * 9.0).sin() * (lat * 28.0 - lon * 3.0).cos();
         let mut surface = 0.87 + 0.08 * rock;
-        let scale = lat.cos();
+
         for &(cx, cy, r) in BASINS {
             let dy = lat - cy;
             if dy.abs() > 1.3 * r {
@@ -92,11 +97,72 @@ impl Lighting {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct Sample {
+    x: f32,
+    y: f32,
+    z: f32,
+    lon: f32,
+    lat: f32,
+    scale: f32,
+}
+impl Sample {
+    fn new(x: f32, y: f32) -> Self {
+        let r2 = x * x + y * y;
+        if r2 > 1. {
+            return Self {
+                z: -1.,
+                ..Self::default()
+            };
+        }
+        let z = (1. - r2).sqrt();
+        let lat = y.asin();
+        Self {
+            x,
+            y,
+            z,
+            lat,
+            lon: x.atan2(z),
+            scale: lat.cos(),
+        }
+    }
+}
+
+// Keep only the current terminal size. Drop the cache on exit from the greeting.
+thread_local! {
+    static SURFACE: std::cell::RefCell<Vec<[Sample;4]>> = const {std::cell::RefCell::new(Vec::new())};
+}
+pub fn release() {
+    SURFACE.with(|s| *s.borrow_mut() = Vec::new());
+}
 pub fn render(rows: usize, t: f32, colors: bool) -> Vec<String> {
+    SURFACE.with(|s| {
+        let mut samples = s.borrow_mut();
+        let w = (2 * rows + 12) * 2;
+        let h = rows * 4;
+        if samples.len() != w * h {
+            let r = rows as f32 * 2. - 0.35;
+            *samples = (0..w * h)
+                .map(|i| {
+                    let x = ((i % w) as f32 + 0.5 - w as f32 / 2.) / r;
+                    let y = ((i / w) as f32 + 0.5 - h as f32 / 2.) / r;
+                    let q = 0.25 / r;
+                    [
+                        Sample::new(x - q, y - q),
+                        Sample::new(x + q, y - q),
+                        Sample::new(x - q, y + q),
+                        Sample::new(x + q, y + q),
+                    ]
+                })
+                .collect();
+        }
+        draw(rows, t, colors, &samples)
+    })
+}
+
+fn draw(rows: usize, t: f32, colors: bool, samples: &[[Sample; 4]]) -> Vec<String> {
     let cols = 2 * rows + 12;
-    let radius = rows as f32 * 2.0 - 0.35;
     let lighting = Lighting::new(t);
-    let offset = 0.25 / radius;
     let mut out = Vec::with_capacity(rows);
     for j in 0..rows {
         let mut line = String::new();
@@ -107,13 +173,10 @@ pub fn render(rows: usize, t: f32, colors: bool) -> Vec<String> {
                 for (dx, bit) in bits.iter().enumerate() {
                     let px = i * 2 + dx;
                     let py = j * 4 + dy;
-                    let x = (px as f32 + 0.5 - cols as f32) / radius;
-                    let y = (py as f32 + 0.5 - 2.0 * rows as f32) / radius;
-                    // Four samples per dot reduce aliasing along the moving terminator.
-                    let value = (lighting.shade(x - offset, y - offset)
-                        + lighting.shade(x + offset, y - offset)
-                        + lighting.shade(x - offset, y + offset)
-                        + lighting.shade(x + offset, y + offset))
+                    let value = samples[py * cols * 2 + px]
+                        .iter()
+                        .map(|s| lighting.shade(*s))
+                        .sum::<f32>()
                         * 0.25;
                     sum += value;
                     let density = if colors { value.sqrt() * 1.09 } else { value };

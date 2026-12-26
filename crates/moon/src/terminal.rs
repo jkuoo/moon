@@ -68,6 +68,16 @@ fn provider(id: &str) -> &str {
     }
 }
 fn status(c: &V, w: usize) -> String {
+    let style = preference();
+    if style == "off" {
+        return String::new();
+    }
+    if style == "minimal" {
+        return clip(
+            &clean(c["model"].as_str().unwrap_or(provider(word(c, "harness")))),
+            w,
+        );
+    }
     let mut fields = vec![provider(word(c, "harness"))];
     if fields[0].is_empty() {
         return clip("Choose a model with /model", w);
@@ -240,7 +250,12 @@ impl Drop for Raw {
     fn drop(&mut self) {
         let mut out = io::stdout();
         if self.home {
-            let _ = execute!(out, terminal::LeaveAlternateScreen);
+            crate::lunar::release();
+            let _ = execute!(
+                out,
+                event::DisableFocusChange,
+                terminal::LeaveAlternateScreen
+            );
         }
         let _ = execute!(out, crossterm::cursor::Show, DisableBracketedPaste);
         let _ = terminal::disable_raw_mode();
@@ -269,9 +284,15 @@ pub fn prompt(config: &V, history: &[String], home: Option<&[V]>) -> Result<Opti
     let raw = Raw { home: splash };
     execute!(out, EnableBracketedPaste)?;
     let clock = std::time::Instant::now();
+    let mut focused = true;
     let animated = splash && env::var_os("MOON_NO_ANIMATION").is_none();
     if splash {
-        execute!(out, terminal::EnterAlternateScreen, Hide)?;
+        execute!(
+            out,
+            terminal::EnterAlternateScreen,
+            Hide,
+            event::EnableFocusChange
+        )?;
     } else {
         write!(out, "\r\n\r\n\r\n\r\n")?;
         queue!(out, MoveUp(3))?;
@@ -349,7 +370,7 @@ pub fn prompt(config: &V, history: &[String], home: Option<&[V]>) -> Result<Opti
                 out.write_all(&frame)?;
                 out.flush()?;
             }
-            if animated && !event::poll(std::time::Duration::from_millis(66))? {
+            if animated && focused && !event::poll(std::time::Duration::from_millis(66))? {
                 continue;
             }
         } else {
@@ -367,6 +388,8 @@ pub fn prompt(config: &V, history: &[String], home: Option<&[V]>) -> Result<Opti
             queue!(out, MoveUp(1), MoveToColumn(0))?;
         }
         match ev {
+            Event::FocusLost => focused = false,
+            Event::FocusGained => focused = true,
             Event::Paste(s) => {
                 let paste = clean(&s).replace('\t', "    ");
                 buf.splice(pos..pos, paste.chars());
@@ -526,4 +549,155 @@ mod tests {
         assert_eq!(with_caret("試x  ", 1), "試\x1b[7mx\x1b[27m  ");
         assert_eq!(with_caret("abc ", 3), "abc\x1b[7m \x1b[27m");
     }
+}
+
+pub fn fuzzy(text: &str, query: &str) -> Option<usize> {
+    let query = query.to_lowercase();
+    let text = text.to_lowercase();
+    if let Some(pos) = text.find(&query) {
+        return Some(pos);
+    }
+    let mut q = query.chars().peekable();
+    let mut score = 1000;
+    for (i, c) in text.chars().enumerate() {
+        if Some(&c) == q.peek() {
+            q.next();
+            score += i;
+        }
+        if q.peek().is_none() {
+            return Some(score);
+        }
+    }
+    None
+}
+
+pub fn choose(title: &str, labels: &[String]) -> Result<Option<usize>> {
+    if labels.is_empty() {
+        return Ok(None);
+    }
+    if !io::stdin().is_terminal()
+        || !io::stdout().is_terminal()
+        || env::var_os("MOON_PLAIN").is_some()
+    {
+        for (i, l) in labels.iter().enumerate() {
+            println!("  {}  {}", i + 1, crate::short(l, 120))
+        }
+        return crate::pick(title, labels.len());
+    }
+    let mut out = io::stdout();
+    terminal::enable_raw_mode()?;
+    let _raw = Raw { home: true };
+    execute!(
+        out,
+        terminal::EnterAlternateScreen,
+        Hide,
+        EnableBracketedPaste
+    )?;
+    let mut q = String::new();
+    let mut row = 0usize;
+    loop {
+        let (w, h) = terminal::size().unwrap_or((80, 24));
+        let w = w.saturating_sub(3) as usize;
+        let page = h.saturating_sub(5).max(1) as usize;
+        let mut matches: Vec<_> = labels
+            .iter()
+            .enumerate()
+            .filter_map(|(i, text)| fuzzy(text, &q).map(|s| (s, i)))
+            .collect();
+        matches.sort_unstable();
+        row = row.min(matches.len().saturating_sub(1));
+        let mut frame = Vec::new();
+        queue!(
+            frame,
+            BeginSynchronizedUpdate,
+            Clear(ClearType::All),
+            MoveTo(1, 0)
+        )?;
+        write!(
+            frame,
+            "{}",
+            color(&clip(&format!("{title}  ›  {q}"), w), ACCENT)
+        )?;
+        let first = row.saturating_sub(page - 1);
+        for (n, &(_, i)) in matches.iter().skip(first).take(page).enumerate() {
+            queue!(frame, MoveTo(1, n as u16 + 2))?;
+            let text = clip(&crate::short(&labels[i], w), w.saturating_sub(2));
+            if first + n == row {
+                write!(frame, "{}", color(&format!("› {text}"), ACCENT))?
+            } else {
+                write!(frame, "  {text}")?
+            }
+        }
+        queue!(frame, MoveTo(1, h.saturating_sub(2)))?;
+        write!(
+            frame,
+            "{}",
+            clip(
+                &format!(
+                    "{} matches  ·  Type to filter   ↑↓ select   Enter open   Esc cancel",
+                    matches.len()
+                ),
+                w
+            )
+        )?;
+        queue!(frame, EndSynchronizedUpdate)?;
+        out.write_all(&frame)?;
+        out.flush()?;
+        match event::read()? {
+            Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
+                Key::Esc => return Ok(None),
+                Key::Char('c') if k.modifiers.contains(Mod::CONTROL) => return Ok(None),
+                Key::Enter if !matches.is_empty() => return Ok(Some(matches[row].1)),
+                Key::Up => row = row.saturating_sub(1),
+                Key::Down => row += 1,
+                Key::PageUp => row = row.saturating_sub(page),
+                Key::PageDown => row += page,
+                Key::Backspace => {
+                    q.pop();
+                    row = 0
+                }
+                Key::Char(c) if !c.is_control() => {
+                    q.push(c);
+                    row = 0
+                }
+                _ => {}
+            },
+            Event::Paste(s) => {
+                q.push_str(&crate::short(&s, 150));
+                row = 0
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn preference() -> String {
+    mode().lock().unwrap().clone()
+}
+fn mode() -> &'static std::sync::Mutex<String> {
+    static MODE: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
+    MODE.get_or_init(|| {
+        std::sync::Mutex::new(
+            crate::engine::data()
+                .ok()
+                .and_then(|d| std::fs::read_to_string(d.join("cli-status.txt")).ok())
+                .filter(|s| matches!(s.as_str(), "minimal" | "off"))
+                .unwrap_or_else(|| "full".to_owned()),
+        )
+    })
+}
+pub fn set_status(value: &str) -> Result<()> {
+    if !matches!(value, "full" | "minimal" | "off") {
+        anyhow::bail!("Choose /status full, minimal or off")
+    }
+    std::fs::write(crate::engine::data()?.join("cli-status.txt"), value)?;
+    *mode().lock().unwrap() = value.into();
+    Ok(())
+}
+
+#[test]
+fn fuzzy_search_matches_in_order() {
+    assert!(fuzzy("Fix sidebar spacing", "fxsp").is_some());
+    assert!(fuzzy("Fix sidebar spacing", "SpacIng") < fuzzy("Fix sidebar spacing", "fxsp"));
+    assert!(fuzzy("abc", "acb").is_none());
 }

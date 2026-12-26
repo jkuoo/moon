@@ -45,7 +45,14 @@ pub fn providers(e: &mut Engine) -> Result<()> {
     Ok(())
 }
 
-pub fn models(e: &mut Engine, provider: &str) -> Result<Vec<String>> {
+pub fn models(e: &mut Engine, p: &str) -> Result<Vec<String>> {
+    let rows = model_ids(e, p)?;
+    for (i, label) in rows.iter().enumerate() {
+        println!("  {:>2}  {}", i + 1, clean(label))
+    }
+    Ok(rows)
+}
+pub fn model_ids(e: &mut Engine, provider: &str) -> Result<Vec<String>> {
     let mut rows = Vec::new();
     for p in available(e)? {
         let name = word(&p, "id");
@@ -61,11 +68,11 @@ pub fn models(e: &mut Engine, provider: &str) -> Result<Vec<String>> {
                     }
                 }
             }
+            // The bundled local provider is registered even without a model.
+            // Preserve diagnostics when it is requested explicitly.
+            Err(_) if provider.is_empty() && name == "acp.own.local-model" => {}
             Err(err) => eprintln!("{}  {err}", clean(name)),
         }
-    }
-    for (i, label) in rows.iter().enumerate() {
-        println!("  {:>2}  {}", i + 1, clean(label))
     }
     if rows.is_empty() {
         bail!("No models found. Check Settings → Providers in Moon.")

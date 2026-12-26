@@ -34,6 +34,7 @@ fs.copyFileSync(path.join(__dirname, 'moon_rewind.rs'), path.join(src, 'crates/e
 fs.copyFileSync(path.join(__dirname, 'moon_transfer.rs'), path.join(src, 'apps/zgx/src/moon_transfer.rs'));
 fs.copyFileSync(path.join(__dirname, 'moon_history.rs'), path.join(src, 'apps/zgx/src/moon_history.rs'));
 fs.copyFileSync(path.join(__dirname, 'moon_usage.rs'), path.join(src, 'crates/engine/src/moon_usage.rs'));
+fs.copyFileSync(path.join(__dirname, 'moon.luau'), path.join(src, 'apps/zgx/ui/ds/moon.luau'));
 fs.copyFileSync(path.join(__dirname, 'usage.luau'), path.join(src, 'apps/zgx/ui/screens/settings/usage.luau'));
 fs.copyFileSync(path.join(__dirname, 'import.luau'), path.join(src, 'apps/zgx/ui/screens/settings/import.luau'));
 if (only !== '--patch-only') {

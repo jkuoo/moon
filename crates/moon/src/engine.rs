@@ -27,7 +27,7 @@ pub fn data() -> Result<PathBuf> {
     )
 }
 
-fn window() -> Result<PathBuf> {
+pub fn window() -> Result<PathBuf> {
     let bin = env::current_exe()?;
     let mut paths = vec![];
     if let Some(dir) = bin.parent().and_then(|p| p.parent())

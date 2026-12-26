@@ -41,7 +41,9 @@ Use `cargo build --release --locked -p moon` to build just the terminal client. 
 
 - Hover over the ring beside the model in a chat. While a reply is running, Moon shows the most recent provider reading or a waiting message. Some agents report only tokens, only capacity, or neither. The percentage measures the current context, including previous messages.
 - Open the model menu in the composer. For Claude Opus 4.8, **Context window** offers 1M and 200K. Other models depend on their provider. **Auto-compact** in Claude Code offers the provider default or an earlier trigger at 60%, 75%, 85% or 90% of the compaction window. The Claude process applies its own limits. This can shorten model context without deleting messages in Moon. The local agent already compacts automatically, with a default threshold of 75%. Other providers handle their own compaction.
-- **Settings → Usage** shows total input and output and a breakdown by model or provider on this device. Moon stores only aggregated counts and provider/model names in `%LOCALAPPDATA%\Moon\token-usage.sqlite3`. Tracking starts with this version. Imports and forks do not add past usage, and rewinding or deleting chats does not subtract tokens. A provider that omits counts can leave gaps. Input includes Claude cache reads and writes. Counts are not a billing or quota estimate.
+- **Settings → Usage** groups recorded input and output by provider, model, account or project. Select Today, Last 7 days, Last 30 days or Lifetime. Periods follow the local calendar. Earlier undated totals appear only in Lifetime.
+- Moon saves daily totals and timing samples in `%LOCALAPPDATA%\Moon\token-usage.sqlite3` with provider and model names, a short account ID hash and the project folder name with a path hash. Imports and forks do not add past usage. Rewinding or deleting chats does not subtract tokens. Input includes reported Claude cache reads and writes.
+- Output speed, time to first text and quota resets depend on provider reporting. Optional input and output rates estimate costs in USD per million tokens across all models. These estimates omit cache discounts. Set a token threshold to show a warning on the Usage page for the selected period.
 
 ## Moving a conversation
 
@@ -93,3 +95,23 @@ To change Zeron's code, use a second copy, so that unchanged files in `<source>`
 Set `ZERON_DATA_DIR`, `APPDATA` and `RUSTHARNESS_HOME` to scratch folders. Closing the window leaves its engine running for a while.
 
 Sending a message starts the configured model server by itself. To test chats without loading a model, point `[provider] base_url` in the scratch `config.toml` at a stand-in server and `[server] exe` at a file that doesn't exist. Nothing runs the plugin's Luau outside the window, so open the page and the card after every change to them.
+
+## Conversation tools
+
+Open **Settings → General → Conversation tools** to change the prompt rail, local suggestions, spacing, sidebar shortcuts or focus mode.
+
+- Hover over a tick to preview your prompt and a brief excerpt of its reply. Click to jump. Click the ribbon inside the preview or Shift+click the tick to toggle a bookmark. The ribbon below the rail cycles through saved prompts in this conversation. All ticks return to the same size when the pointer leaves. Saved prompts keep their accent color. Bookmarks are local to this desktop profile.
+- Use **Ctrl+F** to find text inside the chat. Use **Chat marker** on a sidebar entry to label the whole chat.
+- The idle composer shows a complete follow-up when one fits. Tab copies it into your draft. Escape dismisses it. Typing your own text hides it. Suggestions use local rules on the latest exchange and make no provider requests.
+- Use **Undo** within eight seconds of archiving or confirming deletion. Deletion waits for that timer. Use **Settings → Notifications** for optional completion and input-request sounds.
+
+## CLI and Windows controls
+
+Run `moon .` from a project. Type `/model` or `/chats` to filter choices. Set `/status full`, `/status minimal` or `/status off`. Use `/desktop` for the current installed-profile conversation. `moon doctor` checks the connection. `moon update` explains how to launch a trusted local installer.
+
+- `/fork` makes a separate chat. `/rewind` previews removal from the selected prompt onward, with a separate choice to restore eligible files. Review file changes carefully because they can include your own edits.
+- `/checkpoint` saves eligible files to a separate directory. Keep private files out of the project or exclude them. Automatic file rewind defaults to 512 MiB per chat and skips new snapshots when full. Set `MOON_REWIND_MB=0` before starting the engine to disable automatic capture.
+- `/compact` uses provider-native compaction for Claude Code and Pi.
+- **Settings → MCP → Moon computer use** prepares an optional local server running `moon computer-use`. Use a provider that supports MCP tools and image results. Review the foreground window before sharing. Each image goes to the connected provider. Each input requires a new approval and a fresh image. Choose **No** to deny once or **Cancel** to stop control until the server restarts.
+
+See [the verification checklist](QUALITY.md) for the tested paths and limitations.

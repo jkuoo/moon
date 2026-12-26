@@ -1,5 +1,7 @@
 //! Thin terminal client. The desktop engine owns chats, providers and execution.
 mod chat;
+mod commands;
+mod computer;
 mod engine;
 mod history;
 mod lunar;
@@ -28,6 +30,10 @@ const HELP: &str = r#"Moon  ·  Terminal for Moon IDE
   moon settings                Show new-chat settings
   moon import SOURCE [filter]  Import one claude, codex or devin chat
   moon import file PATH        Import a transcript
+  moon .                       Launch in this directory
+  moon computer-use            Serve opt-in Windows computer tools over MCP stdio
+  moon doctor                  Check the engine and provider logins
+  moon update [installer]      Launch a local update installer
   moon --preview [width]       Show the terminal layout with sample chats
   moon --help                  Print this guide
 
@@ -37,6 +43,7 @@ In a chat, type a message or use slash commands
   /option [name value]  Show or change model options
   /plan on|off  /access supervised|edits  /effort LEVEL  /usage
   /queue MESSAGE  /stop  /answer LABEL  /import SOURCE  /export FILE
+  /compact  /fork  /checkpoint  /rewind  /desktop  /status full|minimal|off
   /help  /exit     End a line with \ to continue on the next line."#;
 
 fn word<'a>(v: &'a V, key: &str) -> &'a str {
@@ -152,11 +159,27 @@ impl Shell {
     }
     fn list(&mut self, q: &str, choose: bool) -> Result<()> {
         self.listed = chat::chats(&mut self.engine, q)?;
-        chat::show(&self.listed);
-        if choose
-            && !self.listed.is_empty()
-            && let Some(i) = pick("Resume", self.listed.len())?
-        {
+        if !choose {
+            chat::show(&self.listed);
+        }
+        let labels: Vec<_> = self
+            .listed
+            .iter()
+            .map(|c| {
+                format!(
+                    "{}  ·  {}  ·  {} {}",
+                    chat::title(c),
+                    word(&c["config"], "harness"),
+                    word(c, "cwd"),
+                    if c["archived"] == true {
+                        "[archived]"
+                    } else {
+                        ""
+                    }
+                )
+            })
+            .collect();
+        if choose && let Some(i) = terminal::choose("Resume chat", &labels)? {
             self.open(word(&self.listed[i], "id").into())?;
         }
         Ok(())
@@ -179,8 +202,8 @@ impl Shell {
                 let spec = if arg.contains('/') {
                     arg.to_owned()
                 } else {
-                    let rows = settings::models(&mut self.engine, arg)?;
-                    let Some(i) = pick("Select model", rows.len())? else {
+                    let rows = settings::model_ids(&mut self.engine, arg)?;
+                    let Some(i) = terminal::choose("Select model", &rows)? else {
                         return Ok(());
                     };
                     rows[i].clone()
@@ -307,6 +330,20 @@ impl Shell {
                 settings::print(&self.config, cwd.as_deref());
             }
             "usage" => usage(&mut self.engine)?,
+            "fork" => self.fork()?,
+            "rewind" => self.rewind()?,
+            "checkpoint" => self.checkpoint()?,
+            "desktop" => self.desktop()?,
+            "status" => terminal::set_status(arg)?,
+            "compact" => {
+                self.id()?;
+                if !matches!(word(&self.config, "harness"), "claude-code" | "pi") {
+                    bail!(
+                        "Native /compact is available on Claude Code and Pi. This provider handles its own context."
+                    )
+                }
+                self.send("/compact", false)?;
+            }
             "queue" => self.send(arg, true)?,
             "history" => {
                 let id = self.id()?.to_string();
@@ -406,6 +443,13 @@ fn split(s: &str) -> (&str, &str) {
 }
 fn run() -> Result<()> {
     let mut args = env::args().skip(1).collect::<Vec<_>>();
+    match args.first().map(String::as_str) {
+        Some(".") if args.len() == 1 => args.clear(),
+        Some("computer-use") => return computer::serve(),
+        Some("doctor") => return commands::doctor(),
+        Some("update") => return commands::update(args.get(1)),
+        _ => {}
+    }
     if matches!(
         args.first().map(String::as_str),
         Some("--help" | "-h" | "help")
