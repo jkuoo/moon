@@ -677,11 +677,11 @@ fn launch_args(cfg: &Config) -> Vec<String> {
         args.push(s.mmproj_path.clone());
     }
     args.extend(s.extra_args.iter().cloned());
+    args.extend(["-c".to_owned(), cfg.provider.context_window.to_string()]);
+    if !s.alias.trim().is_empty() {
+        args.extend(["--alias".to_owned(), s.alias.clone()]);
+    }
     args.extend([
-        "-c".to_owned(),
-        cfg.provider.context_window.to_string(),
-        "--alias".to_owned(),
-        s.alias.clone(),
         "--host".to_owned(),
         s.host.clone(),
         "--port".to_owned(),
@@ -1177,12 +1177,18 @@ mod tests {
 
     #[test]
     fn launch_args_follow_config() {
-        let cfg = Config::default();
+        let mut cfg = Config::default();
         let args = launch_args(&cfg);
         assert_eq!(args[0], "-m");
-        assert!(args.contains(&"--mmproj".to_owned()));
+        assert!(!args.iter().any(|a| a == "--mmproj" || a == "--alias"));
         assert!(args.windows(2).any(|w| w[0] == "-c" && w[1] == "65536"));
         assert!(!args.iter().any(|a| a == "-ngl" || a == "-ot"));
+
+        cfg.server.mmproj_path = "vision.gguf".into();
+        cfg.server.alias = "my-model".into();
+        let args = launch_args(&cfg);
+        assert!(args.windows(2).any(|w| w[0] == "--mmproj" && w[1] == "vision.gguf"));
+        assert!(args.windows(2).any(|w| w[0] == "--alias" && w[1] == "my-model"));
     }
 
     #[test]

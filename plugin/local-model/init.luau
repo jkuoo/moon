@@ -6,8 +6,8 @@ local server = require("./model_server")(llamactl)
 local sync = require("./sync")(zeron, llamactl)
 local stats = require("./stats")(zeron, llamactl, server)
 local readout = require("./readout")(zeron, server, stats)
-local card = require("./card")(zeron, server, readout)
 local setup = require("./setup")(zeron, llamactl, server, sync)
+local card = require("./card")(zeron, server, readout, setup)
 local Page = require("./page")(zeron, server, llamactl, setup)
 
 local BACKGROUND_SECONDS = 60
@@ -30,7 +30,7 @@ zeron.page {
 zeron.place {
 	at = "#titlebar-actions",
 	after = function(): Node
-		return card.indicator()
+		return ui.show(setup.configured, card.indicator())
 	end,
 }
 
@@ -52,13 +52,7 @@ zeron.every(BACKGROUND_SECONDS, function()
 end)
 server.refresh()
 
--- A plugin can't open its own page (zeron.open reaches home, chats and settings only),
--- so a first start says where to go instead.
-setup.check(function(json: any)
-	if json.needed == true then
-		zeron.toast("The local model isn't set up yet. Open Local model in the sidebar to choose the llama.cpp server program and a model.")
-	end
-end)
+setup.check()
 
 zeron.tool {
 	name = "local_model_status",

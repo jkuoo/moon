@@ -39,7 +39,7 @@ impl Default for Provider {
             name: "local".into(),
             base_url: "http://127.0.0.1:8080/v1".into(),
             api_key: "none".into(),
-            model: "qwen4".into(),
+            model: String::new(),
             context_window: 65536,
             max_output_tokens: 16384,
             minimal_effort: "off".into(),
@@ -71,13 +71,11 @@ impl Default for Server {
         Self {
             autostart: true,
             exe: r"C:\llama\llama-server.exe".into(),
-            model_path:
-                r"C:\models\qwen4\UD-IQ4_XS\Qwen4-35B-A3B-abliterated-UD-IQ4_XS-00001-of-00002.gguf"
-                    .into(),
-            mmproj_path: r"C:\models\qwen4\mmproj-BF16.gguf".into(),
+            model_path: String::new(),
+            mmproj_path: String::new(),
             host: "127.0.0.1".into(),
             port: 8080,
-            alias: "qwen4".into(),
+            alias: String::new(),
             extra_args: [
                 "--fit", "on", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "--jinja",
                 "--spec-type", "draft-mtp",
