@@ -4199,7 +4199,7 @@ index 7127333..19b0c1d 100644
      };
      doc.push_message(&entry(
 diff --git a/crates/engine/tests/side_chats.rs b/crates/engine/tests/side_chats.rs
-index 1a14eac..d4b891d 100644
+index 1a14eac..6825062 100644
 --- a/crates/engine/tests/side_chats.rs
 +++ b/crates/engine/tests/side_chats.rs
 @@ -53,6 +53,7 @@ impl Harness for Capture {
@@ -4210,7 +4210,7 @@ index 1a14eac..d4b891d 100644
          duration_ms: None,
          id: id.into(),
          role,
-@@ -67,6 +68,348 @@ fn message(id: &str, role: MessageRole, text: &str, status: MessageStatus) -> Se
+@@ -67,6 +68,354 @@ fn message(id: &str, role: MessageRole, text: &str, status: MessageStatus) -> Se
      }
  }
  
@@ -4346,7 +4346,13 @@ index 1a14eac..d4b891d 100644
 +fn moon_active_context_and_usage_filters() {
 +    let lua = mlua::Lua::new();
 +    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/zgx/ui");
-+    lua.load("function require() return {context_usage=meter, index=function() end, s=function(k) return k end} end").exec().unwrap();
++    lua.load(r#"
++        function require() return {context_usage=meter, index=function() end, s=function(k) return k end} end
++        ui = {persist = function(_, initial)
++            return {get=function() return initial end, peek=function() return initial end,
++                set=function(_, value) initial=value end}
++        end}
++    "#).exec().unwrap();
 +    for (name, path) in [("meter","ds/context_usage.luau"),("usage","screens/settings/usage.luau")] {
 +        let view: mlua::Table = lua.load(std::fs::read_to_string(app.join(path)).unwrap()).eval().unwrap();
 +        lua.globals().set(name,view).unwrap();
