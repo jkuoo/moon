@@ -21,15 +21,23 @@ const git = ['git', 'C:\\Program Files\\Git\\cmd\\git.exe'].find((exe) => { try 
 const run = (...args) => execFileSync(git, ['-C', src, ...args], { stdio: ['ignore', 'inherit', 'inherit'] });
 
 const plugin = path.join(src, 'apps/zgx/plugins-builtin/local-model');
+const switching = path.join(src, 'apps/zgx/plugins-builtin/account-switch');
 // Files that come out the same keep their old time, so that cargo doesn't build them again.
 const before = execFileSync(git, ['-C', src, 'status', '--porcelain', '-z', '-uall'], { encoding: 'utf8', maxBuffer: 1 << 26 })
   .split('\0').filter(Boolean).map((line) => path.join(src, line.slice(3))).filter((file) => fs.existsSync(file))
   .map((file) => ({ file, bytes: fs.readFileSync(file), time: fs.statSync(file).mtime }));
 run('checkout', '-q', '-f', 'HEAD', '--', '.');
 fs.rmSync(plugin, { recursive: true, force: true });
+fs.rmSync(switching, { recursive: true, force: true });
 run('apply', '--whitespace=nowarn', path.join(__dirname, 'moon.patch'));
+fs.copyFileSync(path.join(__dirname, 'moon_rewind.rs'), path.join(src, 'crates/engine/src/moon_rewind.rs'));
+fs.copyFileSync(path.join(__dirname, 'moon_transfer.rs'), path.join(src, 'apps/zgx/src/moon_transfer.rs'));
+fs.copyFileSync(path.join(__dirname, 'moon_usage.rs'), path.join(src, 'crates/engine/src/moon_usage.rs'));
+fs.copyFileSync(path.join(__dirname, 'usage.luau'), path.join(src, 'apps/zgx/ui/screens/settings/usage.luau'));
+fs.copyFileSync(path.join(__dirname, 'import.luau'), path.join(src, 'apps/zgx/ui/screens/settings/import.luau'));
 if (only !== '--patch-only') {
   fs.cpSync(path.join(__dirname, '../plugin/local-model'), plugin, { recursive: true });
+  fs.cpSync(path.join(__dirname, '../plugin/account-switch'), switching, { recursive: true });
   execFileSync(process.execPath, [path.join(__dirname, 'rename.js'), src], { stdio: 'inherit' });
 }
 let same = 0;

@@ -260,7 +260,11 @@ async fn new_session(app: &Arc<App>, params: &Value) -> Result<Value, RpcError> 
     let state = State {
         id: uuid::Uuid::new_v4().to_string(),
         cwd,
-        model: cfg.provider.model.clone(),
+        model: if cfg.provider.model.trim().is_empty() {
+            models.iter().find(|id| !id.trim().is_empty()).cloned().unwrap_or_default()
+        } else {
+            cfg.provider.model.clone()
+        },
         effort: session::default_effort(&cfg.provider.reasoning_levels),
         mode: session::MODE_ASK.to_owned(),
         messages: Vec::new(),

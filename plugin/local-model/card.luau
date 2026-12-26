@@ -40,7 +40,7 @@ local STATE: { [string]: string } = {
 	remote = "Remote",
 }
 
-return function(zeron: any, server: any, readout: any)
+return function(zeron: any, server: any, readout: any, setup: any)
 	local M = {}
 	M.ANCHOR = ANCHOR
 
@@ -77,7 +77,7 @@ return function(zeron: any, server: any, readout: any)
 	end
 
 	function M.open(): boolean
-		return look(true).open == true
+		return setup.configured() and look(true).open == true
 	end
 
 	function M.collapsed(): boolean

@@ -113,8 +113,8 @@ pub fn load(id: &str) -> Option<State> {
 /// The pickers the client shows: model, reasoning level, and access mode. With no
 /// levels in the settings there is no reasoning picker.
 pub fn config_options(state: &State, models: &[String], levels: &[String]) -> Value {
-    let mut model_ids: Vec<&str> = models.iter().map(String::as_str).collect();
-    if !model_ids.contains(&state.model.as_str()) {
+    let mut model_ids: Vec<&str> = models.iter().map(String::as_str).filter(|id| !id.trim().is_empty()).collect();
+    if !state.model.trim().is_empty() && !model_ids.contains(&state.model.as_str()) {
         model_ids.insert(0, &state.model);
     }
     let model_options: Vec<Value> =
@@ -167,9 +167,12 @@ pub fn config_options(state: &State, models: &[String], levels: &[String]) -> Va
             ],
         },
     ]);
-    if levels.is_empty() {
-        if let Some(list) = options.as_array_mut() {
+    if let Some(list) = options.as_array_mut() {
+        if levels.is_empty() {
             list.remove(1);
+        }
+        if model_ids.is_empty() {
+            list.remove(0);
         }
     }
     options
@@ -244,5 +247,9 @@ mod tests {
         let options = config_options(&state, &[], &[]);
         let ids: Vec<&str> = options.as_array().unwrap().iter().map(|o| o["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["model", "mode"]);
+        let unconfigured = State { model: String::new(), ..state };
+        let options = config_options(&unconfigured, &[], &[]);
+        assert_eq!(options.as_array().unwrap().len(), 1);
+        assert_eq!(options[0]["id"], "mode");
     }
 }
