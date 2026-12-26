@@ -11,14 +11,14 @@
 #ifndef OutputDir
   #define OutputDir "."
 #endif
-#define AppVersion "1.0.0"
+#define AppVersion "1.1.0"
 
 [Setup]
 AppId={{E69AD026-3115-4650-BB24-288E3C131839}
 AppName=Moon
 AppVersion={#AppVersion}
 AppVerName=Moon {#AppVersion}
-AppPublisher=Moon (private build, based on Zeron)
+AppPublisher=Moon
 VersionInfoVersion={#AppVersion}
 VersionInfoDescription=Moon Setup
 PrivilegesRequired=lowest
@@ -38,8 +38,10 @@ UninstallDisplayName=Moon
 WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
-; Moon's engine keeps running after its window closes; StopMoon below ends both.
+; Automatic updates wait for a natural shutdown. Never use Restart Manager
+; to force a running chat, local model or terminal to close.
 CloseApplications=no
+RestartApplications=no
 ; As in Zeron's: with it on, Moon and its agents couldn't follow links to folders.
 RedirectionGuard=no
 
@@ -48,10 +50,10 @@ Name: "addtopath"; Description: "Make the moon command available in new terminal
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [InstallDelete]
-Type: filesandordirs; Name: "{app}\beta"
+Type: filesandordirs; Name: "{app}\beta"; Check: ManualSetup
 
 [Files]
-Source: "{#PackageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PackageDir}\*"; DestDir: "{app}"; Excludes: ".zeron-completing.lock"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\Moon"; Filename: "{app}\zeron.exe"
@@ -73,6 +75,84 @@ Type: files; Name: "{app}\zeron-version"
 Type: filesandordirs; Name: "{app}\beta"
 
 [Code]
+function ManualSetup: Boolean;
+begin
+  Result := ExpandConstant('{param:MOONAUTO|0}') <> '1';
+end;
+
+// Opening an existing executable for exclusive write fails while it is
+// mapped by a running process. OPEN_EXISTING neither creates nor truncates it.
+function OpenForUpdate(Name: String; Access, Sharing, Security, Disposition,
+  Attributes, Template: LongWord): THandle;
+  external 'CreateFileW@kernel32.dll stdcall';
+function CloseUpdateHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function CanReplace(Name: String): Boolean;
+var
+  Handle: THandle;
+begin
+  Result := True;
+  if not FileExists(Name) then exit;
+  Handle := OpenForUpdate(Name, $40000000, 0, 0, 3, 128, 0);
+  Result := Handle <> THandle(-1);
+  if Result then CloseUpdateHandle(Handle);
+end;
+
+function MoonIdle(Folder: String): Boolean;
+var
+  Found: TFindRec;
+  Base: String;
+begin
+  Result := CanReplace(Folder + 'zeron.exe') and CanReplace(Folder + 'bin\moon.exe');
+  if not Result then exit;
+  Result := False;
+  if not FindFirst(Folder + 'beta\*', Found) then exit;
+  try
+    repeat
+      if (Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) and
+         (Found.Name <> '.') and (Found.Name <> '..') then
+      begin
+        Base := Folder + 'beta\' + Found.Name + '\';
+        if not CanReplace(Base + 'engine\zeron.exe') or
+           not CanReplace(Base + 'tools\harness-agent.exe') or
+           not CanReplace(Base + 'tools\llamactl.exe') then exit;
+      end;
+    until not FindNext(Found);
+    Result := True;
+  finally
+    FindClose(Found);
+  end;
+end;
+
+function PrepareAutomaticUpdate: String;
+var
+  Folder, Installed: String;
+  Current, Offered: Int64;
+  Attempt: Integer;
+begin
+  Folder := AddBackslash(ExpandConstant('{app}'));
+  Result := 'Moon is no longer installed in this folder.';
+  if not RegQueryStringValue(HKCU,
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{E69AD026-3115-4650-BB24-288E3C131839}_is1',
+    'InstallLocation', Installed) then exit;
+  if CompareText(Folder, AddBackslash(Installed)) <> 0 then exit;
+  Result := 'Moon is still running. The update will be retried later.';
+  for Attempt := 1 to 80 do
+  begin
+    if MoonIdle(Folder) then
+    begin
+      Result := 'Moon already has this version or a newer one, or the version could not be verified.';
+      if not GetPackedVersion(Folder + 'zeron.exe', Current) then exit;
+      if not StrToVersion('{#AppVersion}.0', Offered) then exit;
+      if ComparePackedVersion(Offered, Current) <= 0 then exit;
+      Result := '';
+      exit;
+    end;
+    Sleep(250);
+  end;
+end;
+
 // Track ownership so uninstall leaves pre-existing PATH entries alone.
 procedure UpdateCliPath(Installing: Boolean);
 var
@@ -133,6 +213,11 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  if not ManualSetup then
+  begin
+    Result := PrepareAutomaticUpdate;
+    exit;
+  end;
   StopMoon;
   Result := '';
 end;

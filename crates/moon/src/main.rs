@@ -31,9 +31,9 @@ const HELP: &str = r#"Moon  ·  Terminal for Moon IDE
   moon import SOURCE [filter]  Import one claude, codex or devin chat
   moon import file PATH        Import a transcript
   moon .                       Launch in this directory
-  moon computer-use            Serve opt-in Windows computer tools over MCP stdio
+  moon computer-use            Serve Windows MCP tools with per-action approval
   moon doctor                  Check the engine and provider logins
-  moon update [installer]      Launch a local update installer
+  moon update [installer]      Check GitHub or launch a local installer
   moon --preview [width]       Show the terminal layout with sample chats
   moon --help                  Print this guide
 

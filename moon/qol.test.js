@@ -6,7 +6,10 @@ const { execFileSync } = require('node:child_process');
 
 if (!process.argv[2]) throw new Error('Supply a prepared Moon source checkout');
 const ui = path.resolve(process.argv[2], 'apps/zgx/ui');
-const modules = { Moon: 'ds/moon.luau', Usage: 'screens/settings/usage.luau', Sessions: 'account/sessions.luau' };
+const modules = {
+  Moon: 'ds/moon.luau', Usage: 'screens/settings/usage.luau',
+  Sessions: 'account/sessions.luau', Material: 'ds/material.luau',
+};
 const body = Object.entries(modules).map(([name, file]) =>
   'local ' + name + ' = (function()\n' + fs.readFileSync(path.join(ui, file), 'utf8') + '\nend)()'
 ).join('\n');

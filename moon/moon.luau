@@ -148,7 +148,7 @@ function M.Prompts(messages: any, list: any, session: any, visible: () -> number
     local hover = ui.use_state("")
     local jumped = ui.use_state("")
     local layout = ui.computed(function()
-        local ids, heights, positions, prompts = {}, {}, {}, {}
+        local ids, heights, positions = {}, {}, {}
         if M.rail:get() then
             for i=1,messages:len() do
                 local m = messages:at(i)
@@ -156,23 +156,24 @@ function M.Prompts(messages: any, list: any, session: any, visible: () -> number
                     table.insert(ids, m.id)
                     table.insert(heights, 14)
                     positions[m.id] = #ids
-                    prompts[#ids] = i
                 end
             end
         end
-        return {ids=ids, heights=heights, positions=positions, prompts=prompts}
+        return {ids=ids, heights=heights, positions=positions}
     end)
-    local current = ui.computed(function()
-        local rows = layout:get()
+    -- Only bookmark navigation needs the current prompt. Don't subscribe
+    -- the rail to every scroll, placement and panel animation frame.
+    local function current()
+        local rows = layout:peek()
         local at = visible()
-        if not at then return jumped:get() end
+        if not at then return jumped:peek() end
         local lo, hi = 1, #rows.ids
         while lo < hi do
             local mid = math.ceil((lo+hi)/2)
-            if rows.prompts[mid] > at then hi = mid-1 else lo = mid end
+            if (messages:index_of("id",rows.ids[mid]) or 0) > at then hi = mid-1 else lo = mid end
         end
         return rows.ids[lo] or ""
-    end)
+    end
     local hovered = ui.computed(function()
         return layout:get().positions[hover:get()]
     end)
@@ -205,7 +206,7 @@ function M.Prompts(messages: any, list: any, session: any, visible: () -> number
         local ids = marked:peek()
         if #ids == 0 then return end
         local positions = layout:peek().positions
-        local at = positions[current:peek()] or 0
+        local at = positions[current()] or 0
         local dest = ids[1]
         for _,id in ids do
             if positions[id] > at then dest=id break end

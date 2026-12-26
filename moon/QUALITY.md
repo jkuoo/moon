@@ -12,7 +12,8 @@ Windows verification on 2026-12-26. Checked items describe the specific local te
 - [x] Checked attachment and send controls on Windows, including enabled and disabled send. Tested bounds and arrow symmetry at four control sizes.
 - [x] Exercised archive reversal, grouped deletion cancellation and eight-second expiry with simulated timers. Tested setting and clearing a colored chat marker.
 - [x] Checked General and Notifications in the running app. Reviewed existing pin dragging, double-click rename, Markdown copy, appearance controls and provider toggles. General adds spacing, sidebar plugin shortcuts and focus mode.
-- [ ] Repeat drag reorder, rename, clipboard, layout and sound playback checks end to end. The shortcut switch groups plugin pages. There is no individual per-shortcut selector.
+- [x] Ran the Windows completion chime playback test explicitly. The test exercises playback without changing the system volume.
+- [ ] Repeat drag reorder, rename, clipboard and layout checks end to end. The shortcut switch groups plugin pages. There is no individual per-shortcut selector.
 
 ## Usage
 
@@ -24,11 +25,23 @@ Windows verification on 2026-12-26. Checked items describe the specific local te
 ## CLI and computer use
 
 - [x] Ran a terminal session with current directory startup, model picker, status changes and fuzzy chat matching. Exercised fork, rewind and checkpoint on sample data.
-- [x] Ran doctor and verified update guidance and rejection of a missing installer. There is no automatic update feed.
-- [x] Verified the optional Windows MCP server handshake, tool discovery, malformed text rejection and refusal to input without a prior image. Computer use stays off until explicitly added.
-- [ ] Exercise a live provider’s supported /compact, installed chat handoff with /desktop, approved window capture/input and a real installer. No computer-use consent dialogs were accepted by the test automation.
+- [x] Ran doctor and verified rejection of a missing installer. Windows release checks are covered below.
+- [x] Verified the Windows MCP server handshake, tool discovery, malformed text rejection and refusal to input without a prior image. Computer use defaults to enabled for a local Windows installation with the bundled CLI. Disabling or removing the server persists after restart.
+- [x] Launched the packaged engine on an isolated profile, checked that exactly one bundled server was enabled, disabled it, restarted, re-enabled and removed it, then restarted again. Verified the installed switch and the Settings search result on Windows 11.
+- [x] Checked frosted glass build and API detection, the system transparency override and restoring the saved preference. Windows 10 coverage uses simulated build numbers.
+- [x] Verified the Settings gear remains fully visible before, during and after Settings at three window sizes.
+- [ ] Exercise a live provider’s supported /compact, installed chat handoff with /desktop, approved window capture/input and an installer run on a clean machine. No computer-use consent dialogs were accepted by the test automation.
+
+## Windows release updates
+
+- [x] Tested numeric version ordering, draft and prerelease rejection, asset name and origin, size and digest validation, interrupted downloads, cache tampering, cancellation, CLI locks and idle-exit behavior.
+- [x] Compiled the Inno Setup preflight and used fixtures to verify locks on the desktop, CLI, engine and both tools. Verified that 1.0.0 can upgrade to 1.1.0 and an equal version is skipped.
+- [x] Upgraded an existing Windows 11 installation with the unattended installer switches. All 1,608 application files matched staging, the same chat count was visible and the installed CLI resolved on a refreshed user PATH. Verified the About search result and persistent opt-out.
+- [ ] On a future release, check the full unattended upgrade from a registered 1.1.0 installation with a real newer release. Check that a busy chat defers the install, then let an idle exit finish it.
 
 ## Resources
+
+- [x] Kept capped composer width stable while the opening animation settles. Repeated the two 5,000-line draft tests with and without inline chips. The plain draft averaged 19 script calls per key, down from 269, matching a 20-line draft.
 
 - [x] Reviewed geometry reuse, focus event handling, virtualized messages and rail, deferred model catalog loading and idle provider cleanup.
 - [x] Tested file rewind and bounded checkpoints. Automatic rewind saves changes only, with a default per-chat limit of 512 MiB. It still scans eligible files to detect external edits.
@@ -38,6 +51,7 @@ Windows verification on 2026-12-26. Checked items describe the specific local te
 ## Reproduction
 
 - [x] 279 workspace tests passed. Ran Cargo formatting and Clippy on moon with warnings denied.
+- [x] 175 selected native desktop tests passed in the 1.1.0 release build. The sound test and live GitHub check are separate from this count.
 - [x] 11 focused Rust library checks and 8 Moon integration tests passed. Prepare both bundled plugins before running the integration tests.
 - [x] Passed the Luau fixture tests, compilation of changed views and Windows package verification.
 

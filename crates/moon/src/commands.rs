@@ -109,11 +109,21 @@ pub fn doctor() -> Result<()> {
 }
 
 pub fn update(path: Option<&String>) -> Result<()> {
-    let Some(path) = path else {
-        println!(
-            "Moon CLI {}. This custom build has no automatic update feed. Run moon update PATH with a trusted local Moon installer.",
-            env!("CARGO_PKG_VERSION")
-        );
+    let Some(path) = path.filter(|p| p.as_str() != "--check") else {
+        let status = Command::new(engine::window()?)
+            .arg("--moon-check-update")
+            .status()
+            .context("Could not launch Moon’s GitHub release check")?;
+        match status.code() {
+            Some(0) => println!("Moon {} is up to date.", env!("CARGO_PKG_VERSION")),
+            Some(10) => println!(
+                "A newer Moon is available. Go to Settings > About in Moon to update the desktop and CLI together.\nhttps://github.com/jkuoo/moon/releases/latest"
+            ),
+            Some(3) => bail!("GitHub’s latest release has an invalid Moon installer or digest."),
+            Some(4) => println!("No public stable Moon release was found on GitHub."),
+            Some(5) => bail!("GitHub has limited update checks. Try again later."),
+            _ => bail!("Could not check for Moon releases on GitHub. Try again later."),
+        }
         return Ok(());
     };
     let path = std::path::Path::new(path).canonicalize()?;

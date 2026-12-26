@@ -10,3 +10,6 @@ for dir in "$(cygpath -u "$LOCALAPPDATA")/Programs/Inno Setup 6" "/c/Program Fil
 done
 [ -n "$iscc" ] || { echo "Inno Setup 6 was not found"; exit 1; }
 MSYS2_ARG_CONV_EXCL='*' "$iscc" /Qp "/DPackageDir=$(cygpath -w "$app")" "/DSourceDir=$(cygpath -w "$src")" "/DOutputDir=$(cygpath -w "$out")" "$(cygpath -w "$here/moon.iss")"
+version=$(sed -n 's/^#define AppVersion "\([0-9.]*\)".*/\1/p' "$here/moon.iss")
+installer="Moon-$version-setup.exe"
+(cd "$out" && sha256sum "$installer" > "$installer.sha256" && sha256sum --check "$installer.sha256")

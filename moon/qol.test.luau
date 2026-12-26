@@ -10,8 +10,14 @@ local function state(_,value)
     function s:set(v) self.value=v end
     return s
 end
+local shared={}
+local prefers={reduced_transparency=state(nil,false)}
 local ui={
-    persist=state, shared=state,computed=function(f) return {get=f,peek=f} end,
+    persist=state, computed=function(f) return {get=f,peek=f} end,
+    shared=function(key,default)
+        if not shared[key] then shared[key]=state(key,default) end
+        return shared[key]
+    end,
     call=function(name,arg)
         table.insert(called,name..":"..arg)
         return {after=function(self,done) done() end}
@@ -34,9 +40,33 @@ local function require(path)
     if path=="@app/screens/settings/search" then return {index=function() end} end
     if path=="@self/motion" then return {tween=identity,ms=identity} end
     if path=="@self/hover_card" then return {Card=identity} end
+    if path=="@self/prefers" then return prefers end
+    if path=="@self/glass_tint" then return {} end
     error(path)
 end
 -- MODULES
+-- Exercise the same preference logic as the desktop, including a Windows
+-- renderer that cannot provide any native blur and a non-Windows host.
+assert(Material.frosted:get() and not Material.force_frosted:get())
+for _,platform in {"other","windows","older"} do
+    Material.acrylic:set(if platform=="other" then nil else platform=="windows")
+    for bits=0,31 do
+        local function bit(n) return bit32.btest(bits,2^n) end
+        local enabled,force,system,reduce,accepted=bit(0),bit(1),bit(2),bit(3),bit(4)
+        Material.frosted:set(enabled)
+        Material.force_frosted:set(force)
+        shared["system.reduced_transparency"]:set(system)
+        prefers.reduced_transparency:set(reduce)
+        shared["window.legacy_blur"]:set(accepted)
+        local native=not (system or reduce or platform=="older")
+        local override=force and platform~="other"
+        assert(Material.needs_blur()==(enabled and override and not native))
+        assert(Material.see_through()==(enabled and (native or override)))
+        assert(Material.desktop_glass()==(enabled and (native or (override and accepted))))
+        assert(Material.frosted:get()==enabled and Material.force_frosted:get()==force)
+    end
+end
+print("Passed all 96 glass preference and capability combinations")
 assert(Moon.continuation("I recommend a plan. Test it afterwards.","Tell me about input latency")=="can you walk me through the first step for input latency?")
 assert(Moon.continuation("Would you like me to review the build?", "")=="can you review the build?")
 local request=Moon.continuation("I can fix the build. Test a 15-second gap. Where is the current Demo source folder?", "what now")
@@ -99,7 +129,11 @@ function messages:index_of(_,id) return if id=="first" then 1 else 2 end
 local visible=2
 local view=state(nil,{scroll_to_row=function(_,i) visible=i end})
 Moon.toggle("rail","first")
-local rail=Moon.Prompts(messages,view,state(nil,"rail"),function() return visible end)[1]
+local lookups=0
+local rail=Moon.Prompts(messages,view,state(nil,"rail"),function()
+    lookups+=1
+    return visible
+end)[1]
 local rows=rail[1]
 local first,second=rows.row(rows.key(1)),rows.row(rows.key(2))
 local function assertResting()
@@ -117,7 +151,10 @@ bookmark.on_click()
 assert(Moon.bookmarks:get().rail.second)
 second.on_hover(false)
 assertResting()
+assert(lookups==0)
 rail[2].on_click()
-assert(visible==1)
+assert(visible==1 and lookups==1)
+rail[2].on_click()
+assert(visible==2 and lookups==2)
 assertResting()
 print("Passed prompt rail, suggestion, preview, bookmark, chat marker, usage group, archive undo, delete undo and expiry checks")

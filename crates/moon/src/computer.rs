@@ -1,4 +1,4 @@
-//! Opt-in stdio MCP server. Each request needs an independent, local
+//! Windows stdio MCP server. Each request needs an independent, local
 //! confirmation. No background listener, saved captures or clipboard access.
 use crate::{Result, V, bail, json, word};
 use std::io::{self, BufRead, Write};

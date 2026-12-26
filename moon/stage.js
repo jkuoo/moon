@@ -77,7 +77,24 @@ for (const [name, exe] of [['engine', engine], ['window', app]]) {
 
 const ours = ['harness-agent.exe', 'llamactl.exe'].map((name) => path.join(__dirname, '../target/release', name));
 const cli = path.join(__dirname, '../target/release/moon.exe');
-if (!run(cli, '--version').startsWith('moon ')) throw new Error('Expected the Moon terminal client');
+// The engine protocol keeps its upstream version. The release version is the
+// one users see in the installer, About, Windows file properties and the CLI.
+const installer = fs.readFileSync(path.join(__dirname, 'moon.iss'), 'utf8');
+const release = installer.match(/^#define AppVersion "(\d+\.\d+\.\d+)"/m)?.[1];
+if (!release) throw new Error('Missing Moon release version in moon.iss');
+const about = fs.readFileSync(path.join(src, 'apps/zgx/ui/screens/settings/about.luau'), 'utf8');
+if (about.match(/^M\.MOON = "([^"]+)"/m)?.[1] !== release) throw new Error(`Expected Moon ${release} in About`);
+if (run(cli, '--version') !== `moon ${release}`) throw new Error(`Rebuild the Moon ${release} terminal client`);
+if (process.platform === 'win32') {
+  for (const exe of [app, engine]) {
+    const metadata = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      '$v = (Get-Item -LiteralPath $env:MOON_CHECK_EXE).VersionInfo; $v.FileVersion; $v.ProductVersion'],
+    { env: { ...process.env, MOON_CHECK_EXE: exe }, encoding: 'utf8', windowsHide: true, timeout: 20000 });
+    if (metadata.trim().split(/\r?\n/).join(' ') !== `${release} ${release}`) {
+      throw new Error(`Rebuild ${path.basename(exe)} with Moon ${release} in zeron.rc`);
+    }
+  }
+}
 for (const exe of [...ours, cli]) {
   if (fs.readFileSync(exe).includes('VCRUNTIME140.dll')) throw new Error(`${exe} needs Microsoft's runtime; it should have it built in`);
 }

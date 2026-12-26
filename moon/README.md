@@ -1,5 +1,16 @@
 # Moon
 
+[Download Moon for Windows x64](https://github.com/jkuoo/moon/releases/latest) from GitHub Releases. Finish active work and close Moon before running the installer. Upgrades use the existing Moon installation and profile. The installer is unsigned.
+
+## Updates on Windows
+
+Moon 1.1.0 adds automatic updates for the installed desktop and its bundled CLI. Install 1.1.0 once if you have 1.0.0. Your chats and preferences stay in their existing profile.
+
+- **Settings → About → Automatic updates** is on by default. After startup, Moon checks the latest stable release on [jkuoo/moon](https://github.com/jkuoo/moon/releases) about every six hours. The check sends no chats, account information or project paths.
+- Moon downloads a newer installer in the background and checks its length and SHA-256 against GitHub's release metadata. This trusts the repository's release publishers and GitHub over HTTPS. The installer has no Authenticode signature.
+- When the update is ready, close Moon and its CLI with all chats idle. The engine gets time to shut down. If work is running or a program file is busy, the update waits for another exit. There is no forced restart.
+- **Check now** works with automatic updates off. Choose **Download** for a one-time install on exit, or **Cancel update** before closing. Turning off automatic updates cancels an automatic download or pending install. Portable builds offer a release check and a GitHub link.
+
 ## Moon in the terminal
 
 Open a terminal in your project and type `moon`. The Windows installer offers to add Moon’s `bin` folder to your user PATH. Reopen the terminal after installation. For a portable build, run `bin\moon.exe` directly or add its directory to PATH.
@@ -25,7 +36,7 @@ The CLI connects to the local desktop engine and starts it if necessary. The sam
 
 Use `cargo build --release --locked -p moon` to build just the terminal client. The development binary expects Moon to be installed in its default Windows location or already running.
 
-## Chat controls in the preview
+## Chat controls
 
 - **Settings → Account switching** has an opt-in switch for each supported provider. When Moon sees an exhausted allowance or a blocked turn it asks the provider to activate another saved login once idle. The login changes for the provider on this device. Moon skips known exhausted, signed-out and unswitchable accounts. Keep requests on the same provider. Check the active account and retry a stopped turn manually to avoid running tools twice.
 - **Activity** keeps working chats in the list by default. Settings → Activity can still move them into a separate Working group.
@@ -59,14 +70,14 @@ Moon compares the project folder at the start and end of new turns. This capture
 
 The app stores local preimages of changed files in `moon-rewind` under its data directory. They can contain private project data. Keep this directory private. A chat rewind is not secure erasure.
 
-Moon is our own build of [Zeron](https://github.com/zeronsh/zeron) (MIT) with our agent, helper and plugin inside. It is for private use and is not made or checked by Zeron's developers. Zeron's LICENSE and notices ship in the app, and Settings > About credits it.
+Moon is an independent build of [Zeron](https://github.com/zeronsh/zeron) (MIT) with its own agent, helper and plugins. Zeron's LICENSE and notices ship in the app, and Settings → About credits the upstream project.
 
 ## What is different from Zeron
 
 - Its own name, icon, data folder (`%LOCALAPPDATA%\Moon`), window state (`%APPDATA%\moon`) and port (27754), so it runs beside Zeron.
 - The "Local model" agent, `llamactl` and the `local-model` plugin are built in. Nothing to register or approve.
 - New chats start in Supervised in the project's own folder. The local agent has no preset model name or model file.
-- No account, cloud, crash reports or self-update. Every address of Zeron's own servers is replaced by `edge.invalid`, which cannot exist.
+- Moon uses GitHub Releases for updates. Zeron's account, cloud, crash reporting and update services stay disabled.
 - Its own links (`moon://`, registered by the installer) and uninstall ID (`E69AD026-3115-4650-BB24-288E3C131839`, the installer's AppId).
 - Fixes to Zeron 0.3.32 itself: the approval box kept the first request's text when a second one followed at once (`ui/ds/composer.luau`), and this computer could be taken for a remote one at startup, so its model list never refreshed (`src/chat.rs`). Drop them when a newer Zeron has its own.
 - The first start opens the centered Moon start page. Existing profiles can reopen the last chat. Local model setup stays in the sidebar. The title bar indicator and floating card only appear after a successful local file check, including any selected image projector.
@@ -76,7 +87,7 @@ Moon is our own build of [Zeron](https://github.com/zeronsh/zeron) (MIT) with ou
 
 1. Get a copy of Zeron's source at the wanted tag, outside this folder, and put an empty file named `.moon-source` in it.
 2. `cargo build --release` in this workspace.
-3. `node moon/prepare.js <source>` applies `moon.patch`, copies `moon_rewind.rs`, `moon_transfer.rs`, `moon_history.rs`, `moon_usage.rs`, `usage.luau`, `import.luau` and the two Moon plugins into place, then runs `rename.js`.
+3. `node moon/prepare.js <source>` applies `moon.patch`, copies `moon_rewind.rs`, `moon_transfer.rs`, `moon_history.rs`, `moon_update.rs`, `moon_usage.rs`, `usage.luau`, `import.luau` and the two Moon plugins into place, then runs `rename.js`.
 4. `moon/build.sh <source> <output folder>` from Git Bash. The output folder must not exist yet.
 5. `<output folder>\zeron.exe --verify-package` must exit 0.
 
@@ -88,7 +99,15 @@ To change Zeron's code, use a second copy, so that unchanged files in `<source>`
 
 ## Making the installer
 
-`moon/installer.sh <source> <output folder of the build> <folder for the installer>` from Git Bash. It needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`) and makes `Moon-1.0.0-setup.exe` from `moon.iss`. It installs for one user, without administrator rights, and is not signed, so Windows can warn about an unknown publisher. Installing and uninstalling end a running Moon. Uninstalling keeps chats (`%LOCALAPPDATA%\Moon`) and settings (`%USERPROFILE%\.rustharness`). Keep installers out of git. For a new version, change it in `moon.iss`, `zeron.rc` and the About page.
+Run `moon/installer.sh <source> <output folder of the build> <folder for the installer>` from Git Bash. It needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`) and makes `Moon-1.1.0-setup.exe` from `moon.iss`. It installs for one user without administrator rights. Installing and uninstalling end a running Moon. Uninstalling keeps chats (`%LOCALAPPDATA%\Moon`), interface preferences (`%APPDATA%\Moon`) and local model settings (`%USERPROFILE%\.rustharness`).
+
+### Publishing an update
+
+1. Choose a higher three-part Moon version. Update `moon.iss`, the Moon crate version and lockfile, and the Windows resources and About page in `moon.patch`. Keep the engine protocol at the Zeron base version. Staging checks the CLI, About page and both Windows binaries.
+2. Build, test, verify the package and run the installer script. Keep installers out of Git. Tag the tested commit `vX.Y.Z` in `jkuoo/moon`.
+3. Create a **draft** GitHub release for that tag. Attach `Moon-X.Y.Z-setup.exe` and `Moon-X.Y.Z-setup.exe.sha256`. Check that GitHub reports the installer as uploaded with a matching SHA-256 digest. Keep the installer under 300 MiB.
+4. Publish as the **latest stable release** when ready to roll it out. Drafts, prereleases and commits to main alone do not trigger updates. Use a higher version for a correction. Never overwrite a published installer.
+5. Run `moon update` and, from the prepared `apps/zgx` directory, `cargo test --release --locked --features beta --target-dir target --bin zeron-zgx -- moon_update::tests::live_github_release --ignored` to check the published installer without executing it.
 
 ## Testing beside a real install
 
@@ -107,11 +126,13 @@ Open **Settings → General → Conversation tools** to change the prompt rail, 
 
 ## CLI and Windows controls
 
-Run `moon .` from a project. Type `/model` or `/chats` to filter choices. Set `/status full`, `/status minimal` or `/status off`. Use `/desktop` for the current installed-profile conversation. `moon doctor` checks the connection. `moon update` explains how to launch a trusted local installer.
+Run `moon .` from a project. Type `/model` or `/chats` to filter choices. Set `/status full`, `/status minimal` or `/status off`. Use `/desktop` for the current installed-profile conversation. `moon doctor` checks the connection. `moon update` checks GitHub. `moon update PATH` prompts before launching a local installer that you trust.
 
 - `/fork` makes a separate chat. `/rewind` previews removal from the selected prompt onward, with a separate choice to restore eligible files. Review file changes carefully because they can include your own edits.
 - `/checkpoint` saves eligible files to a separate directory. Keep private files out of the project or exclude them. Automatic file rewind defaults to 512 MiB per chat and skips new snapshots when full. Set `MOON_REWIND_MB=0` before starting the engine to disable automatic capture.
 - `/compact` uses provider-native compaction for Claude Code and Pi.
-- **Settings → MCP → Moon computer use** prepares an optional local server running `moon computer-use`. Use a provider that supports MCP tools and image results. Review the foreground window before sharing. Each image goes to the connected provider. Each input requires a new approval and a fresh image. Choose **No** to deny once or **Cancel** to stop control until the server restarts.
+- **Settings → Appearance → Frosted glass** offers three choices on Windows. **System** follows Windows transparency effects and uses acrylic when available on Windows 10 version 1809 or newer, including Windows 11. **Always on** requests a separate window blur when acrylic is unavailable. If Windows declines, Moon renders a soft background behind its glass panels. This fallback draws its own colors without capturing the desktop. **Off** makes the window opaque. The choice applies only to Moon. Windows popups can remain solid.
+- **Settings → MCP → Your servers → Moon computer use** is enabled by default in the Windows package. Search Settings for **computer use** to switch it off. Moon remembers if you disable or remove it. To restore it after removal, choose **Moon computer use** under **Add a server**. The server uses the bundled `moon computer-use` command on this PC. Your provider must support MCP tools and image results.
+- The switch makes the tools available. Moon asks before sharing a screenshot of the active window with your provider. Check the window for private information first. Each click, scroll, short text entry or navigation key requires a fresh screenshot and separate approval. Choose **No** to deny once or **Cancel** to stop control until the server restarts.
 
-See [the verification checklist](QUALITY.md) for the tested paths and limitations.
+See the [release notes](CHANGELOG.md) for the full feature list and the [verification checklist](QUALITY.md) for tested paths and limitations.

@@ -2,6 +2,7 @@
 //! Never replay a command, move HEAD, touch the index or restore a mismatched postimage.
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use lz4_flex::block;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -12,9 +13,63 @@ use std::{
     sync::Mutex,
 };
 
-type Files = BTreeMap<String, Vec<u8>>;
+type Files = BTreeMap<String, Preimage>;
 const MAX_FILE: u64 = 8 << 20;
 const MAX_TREE: usize = 128 << 20;
+
+// Only active turns use compressed data. Keep the limits based on original
+// sizes and compare unchanged files without allocating a decompression buffer.
+enum Preimage {
+    Raw(Box<[u8]>),
+    Packed {
+        bytes: Box<[u8]>,
+        len: usize,
+        digest: [u8; 32],
+    },
+}
+impl Preimage {
+    fn capture(raw: Vec<u8>) -> Self {
+        if raw.len() >= 2048 {
+            let packed = block::compress(&raw);
+            if packed.len() + 64 < raw.len() {
+                return Self::Packed {
+                    bytes: packed.into_boxed_slice(),
+                    len: raw.len(),
+                    digest: Sha256::digest(&raw).into(),
+                };
+            }
+        }
+        Self::Raw(raw.into_boxed_slice())
+    }
+
+    fn matches(&self, next: &[u8]) -> bool {
+        match self {
+            Self::Raw(bytes) => bytes.as_ref() == next,
+            Self::Packed { len, digest, .. } => {
+                *len == next.len() && Sha256::digest(next)[..] == digest[..]
+            }
+        }
+    }
+}
+
+// Encode one changed file at a time while writing the existing JSON format.
+impl Serialize for Preimage {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::Error;
+        let decoded;
+        let bytes = match self {
+            Self::Raw(raw) => raw.as_ref(),
+            Self::Packed { bytes, len, .. } => {
+                decoded = block::decompress(bytes, *len).map_err(S::Error::custom)?;
+                if !self.matches(&decoded) {
+                    return Err(S::Error::custom("Invalid rewind preimage"));
+                }
+                &decoded
+            }
+        };
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+}
 
 pub(crate) fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -102,7 +157,7 @@ fn link(m: &fs::Metadata) -> bool {
 fn scan(root: &Path) -> Result<Files> {
     let mut files = Files::new();
     walk(root, |k, v| {
-        files.insert(k, v);
+        files.insert(k, Preimage::capture(v));
         Ok(())
     })?;
     Ok(files)
@@ -202,14 +257,14 @@ fn room(dir: &Path, extra: u64, cap: u64) -> Result<()> {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Change {
-    before: Option<String>,
+struct Change<B> {
+    before: Option<B>,
     after: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
-struct Record {
+struct Record<B = String> {
     root: PathBuf,
-    changes: BTreeMap<String, Change>,
+    changes: BTreeMap<String, Change<B>>,
 }
 
 struct Start {
@@ -226,12 +281,12 @@ impl Start {
         let rules = |name: &str| name.ends_with(".gitignore") || name.ends_with(".ignore");
         walk(&self.root, |name, next| {
             let prior = before.remove(&name);
-            if prior.as_ref() != Some(&next) {
+            if !prior.as_ref().is_some_and(|old| old.matches(&next)) {
                 ensure!(!rules(&name), "File exclusions changed.");
                 changes.insert(
                     name,
                     Change {
-                        before: prior.map(|v| STANDARD.encode(v)),
+                        before: prior,
                         after: Some(hash(&next)),
                     },
                 );
@@ -247,7 +302,7 @@ impl Start {
             changes.insert(
                 name,
                 Change {
-                    before: Some(STANDARD.encode(old)),
+                    before: Some(old),
                     after: None,
                 },
             );
@@ -417,6 +472,69 @@ impl Plan {
             }
         }
         Ok(())
+    }
+}
+
+#[test]
+fn moon_rewind_compact_snapshot() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let data = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let source = |file: usize| -> String {
+        (0..512)
+            .map(|line| format!("pub fn item_{file}_{line}(v: usize) -> usize {{ v + {line} }}\n"))
+            .collect()
+    };
+    let mut raw_size = 0;
+    for i in 0..128 {
+        let text = source(i);
+        raw_size += text.len() + size_of::<Vec<u8>>();
+        fs::write(root.join(format!("{i}.rs")), text)?;
+    }
+    let files = scan(&root)?;
+    let retained: usize = files
+        .values()
+        .map(|image| {
+            size_of::<Preimage>()
+                + match image {
+                    Preimage::Packed { bytes, .. } | Preimage::Raw(bytes) => bytes.len(),
+                }
+        })
+        .sum();
+    eprintln!("Rewind values (128 source files): {raw_size} bytes raw, {retained} retained");
+    assert!(retained < raw_size / 2);
+    let edited = root.join("0.rs");
+    let deleted = root.join("1.rs");
+    fs::write(&edited, source(0).replace("pub", "mod"))?;
+    fs::remove_file(&deleted)?;
+    Start {
+        root: root.clone(),
+        path: location(data.path(), "chat", "1"),
+        files,
+    }
+    .finish()?;
+    let load = || Plan::load(data.path(), "chat", root.to_str().unwrap(), &["1".into()]);
+    let plan = load()?;
+    assert_eq!(plan.names(), ["0.rs", "1.rs"]);
+    fs::write(&edited, source(0).replace("pub", "let"))?;
+    assert!(load().is_err() && plan.apply().is_err());
+    fs::write(&edited, source(0).replace("pub", "mod"))?;
+    plan.apply()?;
+    assert_eq!(fs::read_to_string(&edited)?, source(0));
+    assert_eq!(fs::read_to_string(&deleted)?, source(1));
+    Ok(())
+}
+
+#[test]
+fn moon_rewind_skips_compression_for_small_and_incompressible_files() {
+    let noise: Vec<u8> = (0u32..256)
+        .flat_map(|i| Sha256::digest(i.to_le_bytes()))
+        .collect();
+    for raw in [vec![], vec![1; 1024], noise] {
+        let image = Preimage::capture(raw.clone());
+        assert!(matches!(image, Preimage::Raw(_)));
+        assert!(image.matches(&raw));
+        assert_eq!(serde_json::to_value(image).unwrap(), STANDARD.encode(raw));
     }
 }
 

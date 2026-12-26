@@ -1,3 +1,66 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index db5a2ab..112b5ad 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -8491,6 +8491,7 @@ dependencies = [
+  "image",
+  "libc",
+  "loro",
++ "lz4_flex",
+  "mlua",
+  "notify 7.0.0",
+  "portable-pty",
+diff --git a/apps/zgx/Cargo.toml b/apps/zgx/Cargo.toml
+index 2e3e3be..9984eee 100644
+--- a/apps/zgx/Cargo.toml
++++ b/apps/zgx/Cargo.toml
+@@ -70,7 +70,7 @@ foreign-types = "0.5"
+ zgx-desktop = { git = "https://github.com/zeronsh/zgx", rev = "72036e0f9f52f0042011cc0a363ab40b304dac0c", features = ["ghostty"] }
+ 
+ [target.'cfg(windows)'.dependencies]
+-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Console", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_WindowsAndMessaging"] }
++windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging", "Wdk_System_SystemServices"] }
+ zgx-desktop = { git = "https://github.com/zeronsh/zgx", rev = "72036e0f9f52f0042011cc0a363ab40b304dac0c", features = ["webview2"] }
+ 
+ [target.'cfg(target_os = "linux")'.dependencies]
+diff --git a/apps/zgx/build.rs b/apps/zgx/build.rs
+index 3078efb..4a734c1 100644
+--- a/apps/zgx/build.rs
++++ b/apps/zgx/build.rs
+@@ -1,4 +1,11 @@
+ fn main() {
++    // The desktop and the CLI ship together, independently of the engine protocol.
++    println!("cargo:rerun-if-changed=ui/screens/settings/about.luau");
++    let about = std::fs::read_to_string("ui/screens/settings/about.luau").unwrap();
++    let moon = about.lines().find_map(|line| line.strip_prefix("M.MOON = \"")?.strip_suffix('"'))
++        .expect("Moon version in Settings > About");
++    println!("cargo:rustc-env=MOON_VERSION={moon}");
++
+     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+         use std::{path::PathBuf, process::Command};
+         let source = "native/dictation_permission.m";
+diff --git a/apps/zgx/src/about.rs b/apps/zgx/src/about.rs
+index 79da66f..69d5c5c 100644
+--- a/apps/zgx/src/about.rs
++++ b/apps/zgx/src/about.rs
+@@ -43,7 +43,7 @@ fn tokio() -> &'static tokio::runtime::Runtime {
+     })
+ }
+ 
+-async fn on_tokio<T: Send + 'static>(work: impl std::future::Future<Output = T> + Send + 'static) -> Option<T> {
++pub(crate) async fn on_tokio<T: Send + 'static>(work: impl std::future::Future<Output = T> + Send + 'static) -> Option<T> {
+     let (tx, mut rx) = zgx::task::latest();
+     tokio().spawn(async move {
+         tx.send(work.await);
+@@ -372,7 +372,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
+ }
+ 
+ fn start(about: &Rc<About>) {
+-    if let Some(desktop) = Desktop::start() {
++    if !cfg!(windows) && let Some(desktop) = Desktop::start() {
+         let mut statuses = desktop.checker.watch();
+         let (tx, mut heard) = zgx::task::latest::<UpdateStatus>();
+         tokio().spawn(async move {
 diff --git a/apps/zgx/src/agents.rs b/apps/zgx/src/agents.rs
 index b16ae7a..250eb56 100644
 --- a/apps/zgx/src/agents.rs
@@ -96,7 +159,7 @@ index de62ace..d8b01df 100644
  
      #[cfg(not(feature = "beta"))]
 diff --git a/apps/zgx/src/chat.rs b/apps/zgx/src/chat.rs
-index cf6b329..b62acd1 100644
+index cf6b329..babdeb1 100644
 --- a/apps/zgx/src/chat.rs
 +++ b/apps/zgx/src/chat.rs
 @@ -42,6 +42,8 @@ struct Chats {
@@ -108,7 +171,60 @@ index cf6b329..b62acd1 100644
      catalog_state: Cell<CatalogState>,
      catalog_turn: Cell<u64>,
      connect_turn: Cell<u64>,
-@@ -1043,6 +1045,16 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
+@@ -73,7 +75,7 @@ struct Chats {
+     remote_turn: Cell<u64>,
+     remote_settled: Cell<u64>,
+     let_go: RefCell<Vec<LetGo>>,
+-    let_go_turn: Cell<u64>,
++    let_go_armed: Cell<bool>,
+     pending_switches: RefCell<HashMap<String, Vec<PendingSwitch>>>,
+ }
+ 
+@@ -113,7 +115,19 @@ impl Entry {
+         if let Some(bytes) = self.kept_bytes.get() {
+             return bytes;
+         }
+-        let bytes = serde_json::to_vec(json).map_or(0, |b| b.len());
++        // Count the serialized bytes without copying large tool outputs just to weigh a chat.
++        struct Count(usize);
++        impl std::io::Write for Count {
++            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
++                self.0 += buf.len();
++                Ok(buf.len())
++            }
++            fn flush(&mut self) -> std::io::Result<()> {
++                Ok(())
++            }
++        }
++        let mut count = Count(0);
++        let bytes = serde_json::to_writer(&mut count, json).map_or(0, |()| count.0);
+         self.kept_bytes.set(Some(bytes));
+         bytes
+     }
+@@ -540,10 +554,10 @@ struct LetGo {
+     context_usage: (Option<f64>, Option<f64>),
+ }
+ 
+-const LET_GO_KEPT: std::time::Duration = std::time::Duration::from_secs(600);
+-const LET_GO_MOST: usize = 6;
++const LET_GO_KEPT: std::time::Duration = std::time::Duration::from_secs(60);
++const LET_GO_MOST: usize = 4;
+ const LET_GO_SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
+-const LET_GO_BYTES: usize = 20 << 20;
++const LET_GO_BYTES: usize = 8 << 20;
+ #[cfg(target_os = "macos")]
+ const LET_GO_FOOTPRINT: u64 = 280 << 20;
+ 
+@@ -581,7 +595,7 @@ fn prune_let_go(kept: &mut Vec<LetGo>) {
+     kept.retain(|held| held.at.elapsed() < kept_for);
+     let over = kept.len().saturating_sub(most);
+     kept.drain(..over);
+-    while keeping_chats() && kept.iter().map(|held| held.bytes).sum::<usize>() > LET_GO_BYTES {
++    while kept.iter().map(|held| held.bytes).sum::<usize>() > LET_GO_BYTES {
+         kept.remove(0);
+     }
+ }
+@@ -1043,6 +1057,16 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
          }
      });
      let c = chats.clone();
@@ -125,7 +241,7 @@ index cf6b329..b62acd1 100644
      host.action("chat.catalog", move |_| {
          let c = c.clone();
          engine::get().spawn(async move {
-@@ -1280,7 +1292,12 @@ impl Chats {
+@@ -1280,7 +1304,12 @@ impl Chats {
                  if rpc.is_closed() || me.connect_turn.get() != conn_turn {
                      return;
                  }
@@ -139,7 +255,57 @@ index cf6b329..b62acd1 100644
              }
              if rpc.is_closed() || me.connect_turn.get() != conn_turn {
                  return;
-@@ -1721,8 +1738,29 @@ impl Chats {
+@@ -1467,7 +1496,7 @@ impl Chats {
+         let Open { id, entries, older_todo, built, built_model, context, context_usage, .. } = old;
+         let bytes = let_go_weight(&entries, &built);
+         kept.retain(|held| held.id != id);
+-        if keeping_chats() && bytes > LET_GO_BYTES {
++        if bytes > LET_GO_BYTES {
+             return;
+         }
+         kept.push(LetGo { at: std::time::Instant::now(), bytes, id, entries, older_todo, built, built_model, context, context_usage });
+@@ -1478,18 +1507,33 @@ impl Chats {
+             kept.iter().map(|held| held.bytes).sum::<usize>() as f64 / 1e6
+         );
+         drop(kept);
+-        let turn = self.let_go_turn.get().wrapping_add(1);
+-        self.let_go_turn.set(turn);
+-        let me = self.clone();
++        // One timer per cache. Neither the active chat nor the owner is held across a sleep.
++        if self.let_go_armed.replace(true) {
++            return;
++        }
++        let owner = Rc::downgrade(self);
+         engine::get().spawn(async move {
+-            zgx::timer::sleep(LET_GO_SETTLE).await;
+-            if me.let_go_turn.get() == turn && !room_to_keep() && !me.let_go.borrow().is_empty() {
+-                me.let_go.borrow_mut().clear();
+-                eprintln!("zeron-zgx: chat: kept chats let go of: none (the app's footprint at rest is past its mark)");
++            let tick = if keeping_chats() { LET_GO_SETTLE } else { std::time::Duration::from_secs(2) };
++            loop {
++                zgx::timer::sleep(tick).await;
++                let Some(me) = owner.upgrade() else { break };
++                if !me.expire_let_go() {
++                    break;
++                }
+             }
+         });
+     }
+ 
++    fn expire_let_go(&self) -> bool {
++        let mut kept = self.let_go.borrow_mut();
++        prune_let_go(&mut kept);
++        if kept.last().is_some_and(|held| held.at.elapsed() >= LET_GO_SETTLE) && !room_to_keep() {
++            kept.clear();
++        }
++        self.let_go_armed.set(!kept.is_empty());
++        !kept.is_empty()
++    }
++
+     fn take_let_go(&self, id: &str) -> Option<Open> {
+         let mut kept = self.let_go.borrow_mut();
+         prune_let_go(&mut kept);
+@@ -1721,8 +1765,29 @@ impl Chats {
                  std::time::Instant::now() + HARNESS_RETRY_BUDGET,
              );
          }
@@ -169,7 +335,7 @@ index cf6b329..b62acd1 100644
              .filter_map(|id| self.advance_catalog_probe_revision(&id).map(|rev| (id, rev)))
              .collect();
          let left = Rc::new(Cell::new(probe_ids.len()));
-@@ -3117,10 +3155,22 @@ fn model_value(harness: &str, m: &Json) -> Value {
+@@ -3117,10 +3182,22 @@ fn model_value(harness: &str, m: &Json) -> Value {
          .find(|l| levels.contains(l))
          .or(levels.last().copied());
      let fast = fast_option(m);
@@ -196,7 +362,7 @@ index cf6b329..b62acd1 100644
          .filter(|o| {
              let id = o["id"].as_str().unwrap_or_default();
              !id.is_empty() && fast.as_ref().is_none_or(|(key, _, _)| key != id)
-@@ -3392,7 +3442,7 @@ impl View {
+@@ -3392,7 +3469,7 @@ impl View {
          let applied = 'applied: {
              let mut slot = self.open.borrow_mut();
              let Some(open) = slot.as_mut() else { return };
@@ -205,7 +371,7 @@ index cf6b329..b62acd1 100644
                  let (tokens, window) = (usage["tokens"].as_f64(), usage["window"].as_f64());
                  open.context = tokens.zip(window).filter(|(_, w)| *w > 0.).map(|(t, w)| (t / w).min(1.));
                  open.context_usage = (tokens, window);
-@@ -3932,11 +3982,20 @@ impl View {
+@@ -3932,11 +4009,20 @@ impl View {
              {
                  params["config"] = config;
              }
@@ -231,7 +397,7 @@ index cf6b329..b62acd1 100644
          }
          if fresh && config["harness"].is_null() {
              eprintln!("zeron-zgx: chat: {id}: no agent to send with (the chat isn't known here yet)");
-@@ -4380,7 +4439,7 @@ impl View {
+@@ -4380,7 +4466,7 @@ impl View {
          let (method, params) = match args.field("op").map(text).as_deref() {
              Some("remove") => ("RemoveQueuedMessage", routed(params)),
              Some("send") => {
@@ -240,7 +406,28 @@ index cf6b329..b62acd1 100644
                      .open
                      .borrow()
                      .as_ref()
-@@ -6087,6 +6146,9 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
+@@ -5329,6 +5415,20 @@ pub(crate) fn built_entry(
+ ) -> Option<Value> {
+     let settled = entry["status"].as_str() != Some("streaming");
+     if settled {
++        // Streaming caches own cloned tool payloads and rendered rows. The finished
++        // row is built independently and no longer needs those copies.
++        if let Some(id) = entry["id"].as_str() {
++            LIVE_ROWS.with_borrow_mut(|rows| rows.remove(id));
++        }
++        LIVE_TOOLS.with_borrow_mut(|tools| {
++            if !tools.is_empty() && let Some(parts) = entry["parts"].as_array() {
++                for part in parts {
++                    if let Some(id) = part["id"].as_str() {
++                        tools.remove(id);
++                    }
++                }
++            }
++        });
+         ROW_BUILD.set(Some(RowBuild::default()));
+     } else {
+         LIVE_PASS.set(Some(Default::default()));
+@@ -6087,6 +6187,9 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                  fields.push(("copy", copy_value(&reply_copy_text(entry))));
              }
              if let Some(ms) = entry["durationMs"].as_f64() {
@@ -250,7 +437,34 @@ index cf6b329..b62acd1 100644
                  fields.push(("worked", Value::Num((ms / 1000.).round().max(1.))));
              }
              if (COMPACT_SHOWN.get() || (COMPACT_ANYWAY.get() && !streaming))
-@@ -9414,6 +9476,17 @@ mod tests {
+@@ -7847,6 +7950,26 @@ mod tests {
+         assert!(Rc::ptr_eq(text, copy), "one copy of its words");
+     }
+ 
++    #[test]
++    fn a_settled_row_releases_only_its_streaming_tools() {
++        let tool = |id: &str| serde_json::json!({
++            "id": id, "kind": "tool", "call": { "kind": "exec", "command": "cargo build" }, "output": "ok"
++        });
++        let mut entry = serde_json::json!({
++            "id": "e", "role": "assistant", "status": "streaming", "parts": [tool("first")]
++        });
++        super::built_entry(&entry, "doc", None, None).unwrap();
++        super::live_tool("second", &tool("second"), false).unwrap();
++        assert!(super::LIVE_TOOLS.with_borrow(|tools| tools.contains_key("first")));
++        entry["status"] = serde_json::json!("complete");
++        super::built_entry(&entry, "doc", None, None).unwrap();
++        super::LIVE_TOOLS.with_borrow(|tools| {
++            assert!(!tools.contains_key("first"));
++            assert!(tools.contains_key("second"));
++        });
++        assert!(super::LIVE_ROWS.with_borrow(|rows| !rows.contains_key("e")));
++    }
++
+     #[test]
+     fn a_settled_row_builds_each_tool_once_and_reads_the_same() {
+         let entry = serde_json::json!({
+@@ -9414,6 +9537,17 @@ mod tests {
          assert_eq!(none["modelOptions"], json!({}));
      }
  
@@ -268,6 +482,33 @@ index cf6b329..b62acd1 100644
      #[test]
      fn a_models_options_reach_the_picker_but_fast_is_its_own() {
          let m = json!({
+@@ -10325,6 +10459,26 @@ mod tests {
+         assert_eq!(state(&chats, &open), "ready");
+     }
+ 
++    #[test]
++    fn let_go_idle_cleanup_evicts_by_weight_and_age_and_disarms() {
++        let chats = Rc::new(super::Chats::default());
++        for id in ["old", "recent"] {
++            let mut chat = super::Open { id: id.into(), heard: true, ..Default::default() };
++            chat.built.insert("m".into(), super::Built { folded: super::LET_GO_BYTES / 2 + 1, ..Default::default() });
++            chats.keep_let_go(Some(chat));
++        }
++        assert!(chats.let_go_armed.get());
++        assert_eq!(chats.let_go.borrow().len(), 1);
++        assert_eq!(chats.let_go.borrow()[0].id, "recent");
++        chats.let_go.borrow_mut()[0].at -= super::LET_GO_KEPT;
++        assert!(!chats.expire_let_go());
++        assert!(chats.let_go.borrow().is_empty());
++        assert!(!chats.let_go_armed.get());
++        chats.keep_let_go(Some(super::Open { id: "next".into(), heard: true, ..Default::default() }));
++        assert!(chats.let_go_armed.get());
++        assert!(chats.expire_let_go());
++    }
++
+     #[test]
+     fn chats_let_go_of_are_kept_to_open_again_with_their_rows() {
+         use super::{Chats, Entry, LET_GO_MOST, Open};
 diff --git a/apps/zgx/src/engine/manager.rs b/apps/zgx/src/engine/manager.rs
 index e4aa961..bc12e71 100644
 --- a/apps/zgx/src/engine/manager.rs
@@ -292,18 +533,20 @@ index e4aa961..bc12e71 100644
      dirs
  }
 diff --git a/apps/zgx/src/main.rs b/apps/zgx/src/main.rs
-index 7ba2d42..dea72d4 100644
+index 7ba2d42..62c5586 100644
 --- a/apps/zgx/src/main.rs
 +++ b/apps/zgx/src/main.rs
-@@ -39,6 +39,7 @@ mod quit_prompt;
+@@ -39,6 +39,9 @@ mod quit_prompt;
  mod relaunch;
  mod session_home;
  mod sessions;
 +mod moon_transfer;
++#[cfg(windows)]
++mod moon_update;
  mod settings;
  #[cfg(target_os = "macos")]
  mod system_sound;
-@@ -131,7 +132,9 @@ use zgx_desktop::{
+@@ -131,7 +134,9 @@ use zgx_desktop::{
  };
  use zgx_script::{ScriptHost, Shared, Value};
  
@@ -314,7 +557,18 @@ index 7ba2d42..dea72d4 100644
  
  const ONBOARDING_SIZE: (f64, f64) = (680., 500.);
  
-@@ -258,7 +261,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+@@ -163,6 +168,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+     #[cfg(unix)]
+     raise_open_files();
+     let argv: Vec<String> = std::env::args().collect();
++    #[cfg(windows)]
++    if argv.get(1).map(String::as_str) == Some("--moon-check-update") {
++        std::process::exit(moon_update::cli_check());
++    }
+     if argv.get(1).map(String::as_str) == Some("terminal-bridge") {
+         std::process::exit(terminal::bridge(&argv[2..]));
+     }
+@@ -258,7 +267,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
      }
      if matches!(screen, Screen::Intro) && !asked_for_intro {
          let session = auth::session_exists();
@@ -324,7 +578,7 @@ index 7ba2d42..dea72d4 100644
              Opening::Intro => {}
              Opening::Welcome => WELCOME.store(true, std::sync::atomic::Ordering::Relaxed),
              Opening::Setup => screen = Screen::Onboarding,
-@@ -277,7 +281,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+@@ -277,7 +287,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
      }
      if cfg!(feature = "beta") {
          application = application
@@ -333,7 +587,24 @@ index 7ba2d42..dea72d4 100644
              .on_application_event(|event, _| {
                  if let zgx_desktop::ApplicationEvent::OpenUrls(urls) = event {
                      for url in urls {
-@@ -677,6 +681,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
+@@ -306,7 +316,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+         }
+     })?;
+     if !relaunch::asked() {
+-        quit_prompt::after_quit();
++        #[cfg(windows)]
++        let pending = moon_update::pending();
++        #[cfg(not(windows))]
++        let pending = false;
++        let _idle = quit_prompt::after_quit(pending);
++        #[cfg(windows)]
++        if pending && _idle {
++            moon_update::install_on_quit();
++        }
+     }
+     zeron_voice::release_models();
+     about::install_on_quit();
+@@ -677,6 +695,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
          github::install(cx, &host);
          cloud::install(cx, &host);
          sessions::install(cx, &host);
@@ -341,7 +612,39 @@ index 7ba2d42..dea72d4 100644
          updates::install(&host);
          projects::install(&host);
          files::install(cx, &host);
-@@ -1038,7 +1043,7 @@ fn onboarding_window() -> WindowOptions {
+@@ -692,6 +711,10 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
+         settings::install(cx, &host);
+         fonts::install(&host);
+         about::install(cx, &host);
++        #[cfg(windows)]
++        if entry == "app.luau" {
++            moon_update::install(&host);
++        }
+         links::install(&host);
+         themes::install(cx, &host);
+     }
+@@ -891,16 +914,18 @@ fn serve_with(
+             told.set(Value::from(if square { 0. } else { radius.get() }));
+         })
+     });
+-    let keep = RefCell::new(Some((host, devtools, commands, corner)));
++    let glass = if is_main_app { transparency::follow_override(cx, &host) } else { None };
++    let keep = RefCell::new(Some((host, devtools, commands, corner, glass)));
+     cx.on_closed(move || {
+         reloading.borrow_mut().take();
+-        if let Some((host, devtools, commands, corner)) = keep.borrow_mut().take() {
++        if let Some((host, devtools, commands, corner, glass)) = keep.borrow_mut().take() {
+             host.shared("app.closing", Value::Bool(false))
+                 .set(Value::Bool(true));
+             host.save();
+             drop(devtools);
+             drop(commands);
+             drop(corner);
++            drop(glass);
+         }
+     });
+     handle
+@@ -1038,7 +1063,7 @@ fn onboarding_window() -> WindowOptions {
  fn main_window() -> WindowOptions {
      placed(WindowOptions {
          min_size: Some((760., 500.)),
@@ -350,7 +653,7 @@ index 7ba2d42..dea72d4 100644
          ..zeron_window(1240., 820.)
      })
  }
-@@ -2614,7 +2619,7 @@ mod bundled_ui_tests {
+@@ -2614,7 +2639,7 @@ mod bundled_ui_tests {
              &["engine"][..],
              &["--safe-mode"][..],
              &["--verify-package"][..],
@@ -359,8 +662,270 @@ index 7ba2d42..dea72d4 100644
          ] {
              let mut cmd = vec!["zeron.exe".to_owned()];
              cmd.extend(args.iter().map(|s| (*s).to_owned()));
+diff --git a/apps/zgx/src/mcp.rs b/apps/zgx/src/mcp.rs
+index b53e687..cc29e71 100644
+--- a/apps/zgx/src/mcp.rs
++++ b/apps/zgx/src/mcp.rs
+@@ -722,6 +722,7 @@ mod tests {
+         let mut app = TestApp::new(move |runtime| {
+             let host = crate::plugins::lend_design_system(ScriptHost::new(runtime, path.clone()), &path);
+             host.shared("zgx.window.size", zgx_script::window_size_value(1200., 1200.));
++            host.shared("platform", "windows");
+             host.shared("mcp.servers", json_value(&snapshot_for_host));
+             host.shared("mcp.auth", json_value(&json!({})));
+             for name in [
+@@ -814,5 +815,35 @@ mod tests {
+         let form_texts = app.texts();
+         assert!(form_texts.iter().any(|t| t == "Add server"), "missing custom server dialog: {form_texts:?}");
+         assert!(form_texts.iter().any(|t| t == "Remote URL"), "missing server type choice: {form_texts:?}");
++        app.keys("Escape");
++        app.frames(20);
++
++        // The Windows helper is offered once, even after disabling it. On
++        // removal the same settings search target leads to the Add row.
++        let switch = "#settings-page >> role:switch \"Moon computer use\"";
++        let mut with_computer = snapshot.clone();
++        with_computer["servers"].as_array_mut().unwrap().push(json!({
++            "id": "moon-computer-use", "name": "Moon computer use",
++            "transport": "stdio", "command": r"C:\Program Files\Moon\bin\moon.exe",
++            "args": ["computer-use"], "envKeys": [], "authKind": "none", "headerKeys": [],
++            "enabled": true, "storage": "local", "status": "connected", "scopes": [], "updatedAt": 1
++        }));
++        for enabled in [None, Some(true), Some(false), None] {
++            let state = if let Some(enabled) = enabled {
++                let entry = with_computer["servers"].as_array_mut().unwrap().last_mut().unwrap();
++                entry["enabled"] = json!(enabled);
++                entry["status"] = json!(if enabled { "connected" } else { "disabled" });
++                &with_computer
++            } else {
++                &snapshot
++            };
++            app.host.shared("mcp.servers", Value::Nil).set(json_value(state));
++            app.frames(20);
++            assert_eq!(app.error(), None);
++            assert_eq!(app.find(switch).is_some(), enabled.is_some(), "state {enabled:?}");
++            assert!(app.find("#setting-computer").is_some(), "missing search target in {enabled:?}");
++            let labels = app.texts();
++            assert_eq!(labels.iter().filter(|s| *s == "Moon computer use").count(), 1, "state {enabled:?}");
++        }
+     }
+ }
+diff --git a/apps/zgx/src/quit_prompt.rs b/apps/zgx/src/quit_prompt.rs
+index 568c8d4..8a4388b 100644
+--- a/apps/zgx/src/quit_prompt.rs
++++ b/apps/zgx/src/quit_prompt.rs
+@@ -78,9 +78,15 @@ pub fn decide(check: &Json, ask: impl FnOnce(usize) -> Choice) -> Option<Json> {
+     Some(json!({ "stopWork": stop_work }))
+ }
+ 
+-pub fn after_quit() {
++fn idle_for_update(check: &Json) -> bool {
++    check["keepRunning"].is_boolean() && check["working"].as_u64() == Some(0)
++}
++
++// A ready update may ask an idle engine to stand down even when background
++// chats are enabled. Never interrupt work or infer idleness from a failed RPC.
++pub fn after_quit(pending_update: bool) -> bool {
+     let Some((port, data_dir)) = crate::engine::get().ipc_endpoint() else {
+-        return;
++        return false;
+     };
+     let call = |method: &str, params: Json| {
+         crate::engine::rpc::call_blocking(port, &data_dir, method, params, Duration::from_secs(5))
+@@ -89,16 +95,35 @@ pub fn after_quit() {
+         Ok(check) => check,
+         Err(error) => {
+             eprintln!("zeron-zgx: quit: the engine didn't say what's running ({error}); it keeps running");
+-            return;
++            return false;
+         }
+     };
+     let words = WORDS.with(|words| words.borrow().clone());
+-    let Some(quitting) = decide(&check, |working| ask(&words, working)) else {
+-        return;
++    let idle = pending_update && idle_for_update(&check);
++    let quitting = if idle {
++        json!({ "stopWork": false })
++    } else if let Some(choice) = decide(&check, |working| ask(&words, working)) {
++        choice
++    } else {
++        return false;
+     };
+-    if let Err(error) = call("AppQuitting", quitting) {
+-        eprintln!("zeron-zgx: quit: couldn't tell the engine ({error}); it keeps running");
++    match call("AppQuitting", quitting) {
++        Ok(reply) => idle && reply["ok"] == true && reply["stopped"] == 0,
++        Err(error) => {
++            eprintln!("zeron-zgx: quit: couldn't tell the engine ({error}); it keeps running");
++            false
++        }
++    }
++}
++
++#[test]
++fn moon_update_quit_needs_an_idle_engine() {
++    for keep in [true, false] {
++        assert!(idle_for_update(&json!({"working":0,"keepRunning":keep})));
++        assert!(!idle_for_update(&json!({"working":1,"keepRunning":keep})));
++        assert!(!idle_for_update(&json!({"keepRunning":keep})));
+     }
++    assert!(!idle_for_update(&json!({"working":0})));
+ }
+ 
+ #[cfg(target_os = "macos")]
+diff --git a/apps/zgx/src/route_motion_tests.rs b/apps/zgx/src/route_motion_tests.rs
+index 713eccb..5d99d47 100644
+--- a/apps/zgx/src/route_motion_tests.rs
++++ b/apps/zgx/src/route_motion_tests.rs
+@@ -685,6 +685,146 @@ fn typing_in_a_long_draft_costs_what_a_short_one_does() {
+     );
+ }
+ 
++#[test]
++fn moon_glass_system_always_off_and_restoration() {
++    const ALWAYS: &str = "#setting-glass >> role:radio \"Always on\"";
++    const SYSTEM: &str = "#setting-glass >> role:radio \"System\"";
++    const OFF: &str = "#setting-glass >> role:radio \"Off\"";
++    let solid = |app: &mut TestApp| {
++        assert!(app.host.run_command("settings_stub.read_theme"));
++        app.frames(2);
++        let (_, theme) = app.host.states().into_iter()
++            .find(|(name, _)| name.ends_with("::settings_stub_window_theme")).unwrap();
++        matches!(theme.field("secondary"), Some(Value::Str(value)) if &**value == "$zeron.solid.secondary")
++    };
++    for supported in [true, false] {
++        let mut app = Shell::new(false).app;
++        app.host.shared("window.acrylic_supported", Value::Nil).set(Value::Bool(supported));
++        let reduced = app.host.shared("system.reduced_transparency", false);
++        reduced.set(Value::Bool(!supported));
++        assert!(app.host.run_command("fixture.light"));
++        app.frames(5);
++        assert!(app.host.run_command("settings_stub.sign_in"));
++        assert!(app.host.run_command("shell.settings"));
++        app.frames(30);
++        app.click("#settings-nav >> role:tab \"Appearance\"");
++        app.frames(30);
++        assert_eq!(app.error(), None);
++        assert!(app.find(ALWAYS).is_some());
++        assert_eq!(solid(&mut app), !supported);
++        let request = app.host.shared("window.request_blur", false).signal();
++        let native = app.host.shared("window.legacy_blur", false);
++        reduced.set(Value::Bool(true));
++        app.frames(30);
++        assert!(solid(&mut app));
++        assert!(matches!(request.get(), Value::Bool(false)));
++
++        app.click(ALWAYS);
++        app.frames(30);
++        assert_eq!(app.error(), None);
++        assert!(!solid(&mut app));
++        assert!(matches!(request.get(), Value::Bool(true)));
++        assert!(app.find("#moon-frost").is_some());
++        assert!(app.texts().iter().any(|t| t.contains("frosted background")));
++        native.set(Value::Bool(true));
++        app.frames(10);
++        assert!(app.texts().iter().any(|t| t.contains("requests desktop blur")));
++        reduced.set(Value::Bool(false));
++        app.frames(30);
++        assert!(!solid(&mut app));
++        assert_eq!(matches!(request.get(), Value::Bool(true)), !supported);
++        native.set(Value::Bool(false));
++
++        app.click(OFF);
++        app.frames(30);
++        assert!(solid(&mut app));
++        assert!(matches!(request.get(), Value::Bool(false)));
++        assert!(app.find("#moon-frost").is_none());
++        app.click(SYSTEM);
++        app.frames(30);
++        assert_eq!(solid(&mut app), !supported);
++        assert!(matches!(request.get(), Value::Bool(false)));
++        assert_eq!(app.error(), None);
++    }
++}
++
++#[test]
++fn moon_settings_gear_stays_visible_and_aligned_in_both_sidebars() {
++    const CHAT: &str = "#shell-sidebar >> role:checkbox \"Settings\"";
++    const SETTINGS: &str = "#settings-nav >> role:checkbox \"Settings\"";
++    fn gear(app: &mut TestApp, selector: &str) -> Rect {
++        app.hover(selector);
++        app.frames(12);
++        let node = app.find(selector).expect("settings gear");
++        let scene = app.ui.scene.borrow();
++        let full = scene.transformed_bounds(node);
++        let visible = scene.visible_bounds(node).expect("visible gear");
++        assert!((full.width - 30.).abs() < 0.1 && (full.height - 30.).abs() < 0.1, "{full:?}");
++        assert!(
++            (full.width - visible.width).abs() < 0.1 && (full.height - visible.height).abs() < 0.1,
++            "{selector} clipped from {full:?} to {visible:?}"
++        );
++        visible
++    }
++    let mut app = Shell::new(false).app;
++    for (width, height) in [(1200., 800.), (993., 741.), (1920., 1080.)] {
++        app.ui.scene.borrow_mut().resize(width, height);
++        app.frames(40);
++        let chat = gear(&mut app, CHAT);
++        app.click(CHAT);
++        app.frames(40);
++        let settings = gear(&mut app, SETTINGS);
++        assert!((chat.x - settings.x).abs() < 0.1 && (chat.y - settings.y).abs() < 0.1,
++            "gear moved at {width} x {height}: {chat:?} to {settings:?}");
++        app.click(SETTINGS);
++        app.frames(40);
++        assert_eq!(gear(&mut app, CHAT), chat);
++    }
++}
++
++#[test]
++fn moon_panel_restore_keeps_the_chat_still_even_when_reversed() {
++    let mut shell = Shell::new(false);
++    crate::split_tests::long_chats(&shell.app, &["a1"], None);
++    shell.app.click(BUILD);
++    shell.frames(40);
++    shell.app.click("#titlebar >> role:button \"Panel\"");
++    shell.frames(40);
++    shell.app.scroll("#transcript", -2000.);
++    shell.frames(40);
++    let ids = ["shell-page-room", "transcript", "chat-composer"];
++    let nodes = ids.map(|id| shell.app.find(&format!("#{id}")).expect(id));
++    let bounds = |app: &TestApp| {
++        let scene = app.ui.scene.borrow();
++        nodes.map(|node| scene.transformed_bounds(node))
++    };
++    let before = bounds(&shell.app);
++    for frames in [30, 30, 30, 4, 6, 30, 3, 30] {
++        shell.app.click("#panel-expand");
++        for _ in 0..frames {
++            shell.frames(1);
++            for (i, rect) in bounds(&shell.app).iter().enumerate() {
++                assert!(
++                    (rect.width - before[i].width).abs() < 0.05
++                        && (rect.x - before[i].x).abs() < 0.05,
++                    "{} shifted at frame {} from {:?} to {:?}",
++                    ids[i], shell.frame, before[i], rect,
++                );
++            }
++        }
++    }
++    assert!((shell.app.opacity("shell-page-room") - 1.).abs() < 0.01);
++    shell.app.click("#panel-expand");
++    shell.frames(30);
++    shell.app.ui.scene.borrow_mut().resize(1600., 900.);
++    shell.frames(40);
++    shell.app.click("#panel-expand");
++    shell.frames(30);
++    let restored = bounds(&shell.app);
++    assert!(restored[0].width > before[0].width);
++    assert!((restored[0].x + restored[0].width + 4. - shell.app.bounds("#shell-files").x).abs() < 0.1);
++}
++
+ #[test]
+ fn the_panel_s_content_and_the_page_only_fade_as_they_come_and_go() {
+     const FLOOR: f32 = 0.3;
 diff --git a/apps/zgx/src/sessions.rs b/apps/zgx/src/sessions.rs
-index fc9e7d7..321e6e3 100644
+index fc9e7d7..de1bfde 100644
 --- a/apps/zgx/src/sessions.rs
 +++ b/apps/zgx/src/sessions.rs
 @@ -659,6 +659,67 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
@@ -443,6 +1008,339 @@ index fc9e7d7..321e6e3 100644
          engine::get().call("ForkSideChat", params).await?;
          Ok(Value::from(id.as_str()))
      }
+@@ -1910,7 +1974,7 @@ mod tests {
+         assert_eq!(super::workspace_locator("local", Some("d9"), None).as_deref(), Some("e2ee91fa9d910190"));
+         assert_eq!(super::workspace_locator("synced", None, None), None, "signed out: not knowable");
+         assert_eq!(super::workspace_locator("local", None, who()), None);
+-        assert_eq!(super::conversation_link("c 1/x", "abc"), "zeron://open/chat/c%201%2Fx?workspace=abc");
++        assert_eq!(super::conversation_link("c 1/x", "abc"), "moon://open/chat/c%201%2Fx?workspace=abc");
+     }
+ 
+     #[test]
+diff --git a/apps/zgx/src/shell_tests.rs b/apps/zgx/src/shell_tests.rs
+index c88a47a..9fa3072 100644
+--- a/apps/zgx/src/shell_tests.rs
++++ b/apps/zgx/src/shell_tests.rs
+@@ -583,13 +583,13 @@ fn a_sessions_copy_menu_copies_and_says_so() {
+     assert!(app.wait_until(|app| app.find("role:menuitem \"Session ID\"").is_some()));
+     assert!(app.find("role:menuitem \"Harness session ID\"").is_none(), "no harness id, none offered");
+     app.frames(20);
+-    app.click("role:menuitem \"Zeron conversation link\"");
++    app.click("role:menuitem \"Moon conversation link\"");
+     assert!(
+-        app.wait_until(|app| app.desktop.as_ref().unwrap().clipboard().starts_with("zeron://open/chat/a3?workspace=")),
+-        "the Zeron link: {:?}",
++        app.wait_until(|app| app.desktop.as_ref().unwrap().clipboard().starts_with("moon://open/chat/a3?workspace=")),
++        "the Moon link: {:?}",
+         app.desktop.as_ref().unwrap().clipboard()
+     );
+-    assert!(app.wait_until(|app| app.find("\"Zeron conversation link copied\"").is_some()), "said so");
++    assert!(app.wait_until(|app| app.find("\"Moon conversation link copied\"").is_some()), "said so");
+ }
+ 
+ #[test]
+@@ -757,7 +757,7 @@ fn a_tab_carried_near_an_end_of_its_strip_scrolls_it() {
+         .map(|(i, id)| format!(r#"{{"kind":"row","key":"{id}","children":[{{"kind":"leaf","id":"{id}"}},{{"kind":"leaf","id":"p{}"}}]}}"#, i + 1))
+         .collect();
+     let tabs = zgx_script::Value::from_json(&format!("[{}]", rows.join(","))).unwrap();
+-    app.host.set_state("screens/shell/split.luau::inset_split_trees", tabs).unwrap();
++    app.host.set_state("inset_split_trees", tabs).unwrap();
+     app.frames(60);
+     let room = app.bounds("#session-tabs-scroll");
+     let first = app.bounds("#session-tab-a1").x;
+diff --git a/apps/zgx/src/shortcut_tests.rs b/apps/zgx/src/shortcut_tests.rs
+index 000de80..bc1c10d 100644
+--- a/apps/zgx/src/shortcut_tests.rs
++++ b/apps/zgx/src/shortcut_tests.rs
+@@ -604,7 +604,7 @@ fn a_rebound_shortcut_takes_effect_at_once() {
+ }
+ 
+ #[test]
+-fn check_for_updates_and_settings_lead_the_application_menu() {
++fn moon_application_menu_opens_settings_without_the_upstream_updater() {
+     let w = mount();
+     let commands = w.app.host.commands().get();
+     let bar = crate::menu_bar::Bar::of(&commands, &[], &[], None);
+@@ -624,7 +624,7 @@ fn check_for_updates_and_settings_lead_the_application_menu() {
+         .collect();
+     assert_eq!(
+         shown,
+-        ["Check for Updates… [shell.check_updates]", "—", "Settings [shell.settings] ⌘"],
++        ["Settings [shell.settings] ⌘"],
+         "{shown:?}"
+     );
+     let file = menu("File").expect("no File menu");
+@@ -633,7 +633,8 @@ fn check_for_updates_and_settings_lead_the_application_menu() {
+         "Settings is still in File"
+     );
+     let mut w = w;
+-    assert!(w.app.host.run_command("shell.check_updates"), "no shell.check_updates command");
++    assert!(!w.app.host.run_command("shell.check_updates"), "Moon uses manual releases");
++    assert!(w.app.host.run_command("shell.settings"));
+     w.app.frames(20);
+-    assert_eq!(w.route(), "/settings/about", "Check for Updates… didn't open About & updates");
++    assert!(w.route().starts_with("/settings"));
+ }
+diff --git a/apps/zgx/src/split_tests.rs b/apps/zgx/src/split_tests.rs
+index 37afe97..c385ec8 100644
+--- a/apps/zgx/src/split_tests.rs
++++ b/apps/zgx/src/split_tests.rs
+@@ -1140,7 +1140,7 @@ fn a_new_chat_s_page_stays_a_card_as_the_sidebar_folds() {
+     sample(&mut app, "coming back");
+ }
+ 
+-fn long_chats(app: &TestApp, ids: &[&str], streaming: Option<(&str, usize)>) {
++pub(super) fn long_chats(app: &TestApp, ids: &[&str], streaming: Option<(&str, usize)>) {
+     use zgx_script::Value;
+     let s = |v: &str| Value::from(v);
+     let para = "The layout pass runs first and measures each row, then the paint pass draws what changed; a long reply wraps over several lines at the chat's width, as a real one does, with a list and some code after it.";
+diff --git a/apps/zgx/src/transparency.rs b/apps/zgx/src/transparency.rs
+index 2961bad..04b8b33 100644
+--- a/apps/zgx/src/transparency.rs
++++ b/apps/zgx/src/transparency.rs
+@@ -6,6 +6,14 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
+     let shared = host.shared("system.reduced_transparency", false);
+     #[cfg(windows)]
+     {
++        let supported = windows::acrylic_supported();
++        host.shared("window.acrylic_supported", supported);
++        if !supported {
++            // System mode stays opaque. Always on can still use the older
++            // window blur or the in-app material on these machines.
++            shared.set(Value::Bool(true));
++            return;
++        }
+         shared.set(Value::Bool(windows::reduced()));
+         let (tell, mut heard) = zgx::task::latest::<bool>();
+         std::thread::spawn(move || windows::watch(|reduced| tell.send(reduced)));
+@@ -19,9 +27,59 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
+     let _ = (cx, shared, Value::Nil);
+ }
+ 
++// Only used by the main app. When Windows supplies acrylic, ZGX alone
++// manages it. The extra path is event-driven and never changes OS settings.
++pub fn follow_override(cx: &WindowContext, host: &ScriptHost) -> Option<zgx::reactive::Effect> {
++    #[cfg(not(windows))]
++    {
++        let _ = (cx, host);
++        None
++    }
++    #[cfg(windows)]
++    {
++        let requested = host.shared("window.request_blur", false).signal();
++        let accepted = host.shared("window.legacy_blur", false);
++        let window = cx.window.clone();
++        let ready = cx.window_info.ready.clone();
++        let bounds = cx.window_info.bounds.clone();
++        let mut active = None;
++        Some(cx.ui.runtime.effect(move || {
++            if !ready.get() {
++                active = None;
++                accepted.set(Value::Bool(false));
++                return;
++            }
++            if matches!(requested.get(), Value::Bool(true)) {
++                if active.is_none() {
++                    let size = bounds.with_untracked(|b| b.size);
++                    active = windows::enable_blur(size);
++                }
++            } else if let Some(hwnd) = active.take() {
++                windows::disable_blur(hwnd);
++                // Reset the renderer's cached accent before restoring its
++                // regular material, including on a live OS preference change.
++                window.set_glass(None);
++                window.set_glass(Some(crate::zeron_glass()));
++            }
++            accepted.set(Value::Bool(active.is_some()));
++        }))
++    }
++}
++
+ #[cfg(windows)]
+ mod windows {
+-    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
++    use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
++    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, RECT};
++    use windows_sys::Win32::Graphics::Dwm::{
++        DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
++    };
++    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
++    use windows_sys::Win32::UI::Controls::MARGINS;
++    use windows_sys::Win32::UI::WindowsAndMessaging::{
++        EnumThreadWindows, GetClassNameW, GetClientRect, GetWindowThreadProcessId,
++    };
++    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
++    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+     use windows_sys::Win32::System::Registry::{
+         HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, KEY_QUERY_VALUE, REG_NOTIFY_CHANGE_LAST_SET, RRF_RT_REG_DWORD, RegCloseKey, RegGetValueW,
+         RegNotifyChangeKeyValue, RegOpenKeyExW,
+@@ -31,6 +89,166 @@ mod windows {
+         s.encode_utf16().chain(std::iter::once(0)).collect()
+     }
+ 
++    // Match ZGX's plain glass path (window_chrome::win::composition).
++    // Windows 11 also reports major version 10. DWM's newer system
++    // backdrop attribute has a different minimum build.
++    fn supports_acrylic(major: u32, build: u32, has_composition: bool) -> bool {
++        major >= 10 && build >= 17763 && has_composition
++    }
++
++    // The pinned ZGX window renderer uses WCA_ACCENT_POLICY for acrylic.
++    // Older Windows 10 builds also understand the earlier blur state (3).
++    #[repr(C)]
++    struct Accent {
++        state: u32,
++        flags: u32,
++        tint: u32,
++        animation: u32,
++    }
++    #[repr(C)]
++    struct Attribute {
++        kind: u32,
++        data: *mut std::ffi::c_void,
++        size: usize,
++    }
++    type Composition = unsafe extern "system" fn(HWND, *mut Attribute) -> i32;
++
++    fn composition() -> Option<Composition> {
++        // SAFETY: user32 stays loaded for the UI lifetime. This is the
++        // system ABI of SetWindowCompositionAttribute, as used by ZGX.
++        unsafe {
++            let module = GetModuleHandleW(windows_sys::w!("user32.dll"));
++            if module.is_null() {
++                return None;
++            }
++            let proc = GetProcAddress(module, windows_sys::s!("SetWindowCompositionAttribute"))?;
++            Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, Composition>(proc))
++        }
++    }
++
++    pub fn acrylic_supported() -> bool {
++        let mut version = OSVERSIONINFOW {
++            dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
++            ..Default::default()
++        };
++        // SAFETY: version is sized for RtlGetVersion.
++        if unsafe { RtlGetVersion(&mut version) } < 0 {
++            return false;
++        }
++        supports_acrylic(version.dwMajorVersion, version.dwBuildNumber, composition().is_some())
++    }
++
++    // WindowContext has a logical handle. Resolve just its own top-level
++    // winit window on this UI thread. Never guess between two candidates.
++    struct Candidate {
++        size: (u32, u32),
++        found: Option<HWND>,
++    }
++    unsafe extern "system" fn find_window(hwnd: HWND, data: LPARAM) -> i32 {
++        // SAFETY: passed synchronously by enable_blur. Windows owns hwnd.
++        let search = unsafe { &mut *(data as *mut Candidate) };
++        let mut class = [0u16; 64];
++        let mut rect = RECT::default();
++        let len = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
++        if len <= 0 || !class[..len as usize].iter().copied().eq("Window Class".encode_utf16())
++            || unsafe { GetClientRect(hwnd, &mut rect) } == 0
++            || (rect.right as u32, rect.bottom as u32) != search.size
++        {
++            return 1;
++        }
++        if search.found.is_some() {
++            search.found = None;
++            return 0;
++        }
++        search.found = Some(hwnd);
++        1
++    }
++
++    fn set_blur(hwnd: HWND, enable: bool, set: Composition) -> bool {
++        const WCA_ACCENT_POLICY: u32 = 19;
++        const BLUR_BEHIND: u32 = 3;
++        let mut accent = Accent {
++            state: if enable { BLUR_BEHIND } else { 0 },
++            flags: 0,
++            tint: 0,
++            animation: 0,
++        };
++        let mut attr = Attribute {
++            kind: WCA_ACCENT_POLICY,
++            data: (&mut accent as *mut Accent).cast(),
++            size: size_of::<Accent>(),
++        };
++        // SAFETY: the call consumes the stack buffers synchronously. A
++        // cached window must still belong to our UI thread.
++        unsafe {
++            GetWindowThreadProcessId(hwnd, std::ptr::null_mut()) == GetCurrentThreadId()
++                && set(hwnd, &mut attr) != 0
++        }
++    }
++
++    pub fn enable_blur(size: (u32, u32)) -> Option<HWND> {
++        let set = composition()?;
++        let mut search = Candidate { size, found: None };
++        // SAFETY: synchronous enumeration on our own UI thread.
++        unsafe {
++            EnumThreadWindows(GetCurrentThreadId(), Some(find_window), (&mut search as *mut Candidate) as LPARAM);
++        }
++        let hwnd = search.found?;
++        if !set_blur(hwnd, true, set) {
++            return None;
++        }
++        // With Transparency effects off ZGX puts a solid Windows backdrop
++        // under the client. Move it out of the way of the accepted blur.
++        // Unsupported backdrop attributes are a no-op on Windows 10.
++        let none = DWMSBT_NONE;
++        // SAFETY: this thread owns hwnd. Both pointers are valid for the calls.
++        unsafe {
++            let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE as u32,
++                (&none as *const i32).cast(), size_of::<i32>() as u32);
++            let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default());
++        }
++        Some(hwnd)
++    }
++
++    pub fn disable_blur(hwnd: HWND) {
++        if let Some(set) = composition() {
++            set_blur(hwnd, false, set);
++        }
++    }
++
++    #[test]
++    fn moon_glass_window_blur_is_scoped_and_reversible() {
++        use std::ptr::null_mut;
++        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
++        let Some(set) = composition() else { return };
++        assert!(!set_blur(null_mut(), true, set));
++        let system = reduced();
++        // SAFETY: a hidden, empty window owned solely by this test thread.
++        let hwnd = unsafe {
++            CreateWindowExW(0, windows_sys::w!("STATIC"), windows_sys::w!("Moon glass test"),
++                WS_POPUP, 0, 0, 240, 160, null_mut(), null_mut(), null_mut(), std::ptr::null())
++        };
++        assert!(!hwnd.is_null());
++        let applied = set_blur(hwnd, true, set);
++        let cleared = set_blur(hwnd, false, set);
++        unsafe { DestroyWindow(hwnd) };
++        eprintln!("Window blur accepted: {applied}, restored: {cleared}");
++        assert!(!applied || cleared);
++        assert_eq!(reduced(), system);
++    }
++
++    #[test]
++    fn moon_acrylic_version_boundaries() {
++        assert!(!supports_acrylic(0, 0, true));
++        assert!(!supports_acrylic(10, 17134, true));
++        assert!(!supports_acrylic(10, 17762, true));
++        for build in [17763, 19045, 22000, 22621, 26100] {
++            assert!(supports_acrylic(10, build, true));
++            assert!(!supports_acrylic(10, build, false));
++        }
++        eprintln!("Host acrylic capability: {}", acrylic_supported());
++    }
++
+     const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+     const VALUE: &str = "EnableTransparency";
+ 
 diff --git a/apps/zgx/src/windows_install.rs b/apps/zgx/src/windows_install.rs
 index 7d7bef0..379ea42 100644
 --- a/apps/zgx/src/windows_install.rs
@@ -709,8 +1607,21 @@ index 11cf8cb..78d8e26 100644
 @@ -1 +1 @@
 -<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs></defs><path fill="#141418" d="M289.41,369.31 L289.36,384.72 L289.24,390.73 L289.04,395.26 L288.75,399.03 L288.38,402.30 L287.92,405.20 L287.38,407.83 L286.76,410.22 L286.05,412.42 L285.25,414.44 L284.36,416.32 L283.38,418.06 L282.30,419.67 L281.13,421.16 L279.85,422.54 L278.47,423.82 L276.98,424.99 L275.37,426.07 L273.63,427.05 L271.76,427.94 L269.73,428.74 L267.53,429.45 L265.14,430.07 L262.51,430.61 L259.61,431.07 L256.34,431.44 L252.58,431.73 L248.04,431.93 L242.03,432.05 L226.62,432.09 L211.21,432.05 L205.20,431.93 L200.67,431.73 L196.90,431.44 L193.64,431.07 L190.73,430.61 L188.11,430.07 L185.72,429.45 L183.52,428.74 L181.49,427.94 L179.61,427.05 L177.88,426.07 L176.27,424.99 L174.77,423.82 L173.39,422.54 L172.12,421.16 L170.94,419.67 L169.87,418.06 L168.89,416.32 L168.00,414.44 L167.20,412.42 L166.49,410.22 L165.86,407.83 L165.32,405.20 L164.87,402.30 L164.50,399.03 L164.21,395.26 L164.00,390.73 L163.88,384.72 L163.84,369.31 L163.88,353.90 L164.00,347.89 L164.21,343.36 L164.50,339.59 L164.87,336.33 L165.32,333.42 L165.86,330.80 L166.49,328.40 L167.20,326.21 L168.00,324.18 L168.89,322.30 L169.87,320.56 L170.94,318.95 L172.12,317.46 L173.39,316.08 L174.77,314.80 L176.27,313.63 L177.88,312.56 L179.61,311.57 L181.49,310.68 L183.52,309.89 L185.72,309.17 L188.11,308.55 L190.73,308.01 L193.64,307.56 L196.90,307.19 L200.67,306.90 L205.20,306.69 L211.21,306.57 L226.62,306.53 L242.03,306.57 L248.04,306.69 L252.58,306.90 L256.34,307.19 L259.61,307.56 L262.51,308.01 L265.14,308.55 L267.53,309.17 L269.73,309.89 L271.76,310.68 L273.63,311.57 L275.37,312.56 L276.98,313.63 L278.47,314.80 L279.85,316.08 L281.13,317.46 L282.30,318.95 L283.38,320.56 L284.36,322.30 L285.25,324.18 L286.05,326.21 L286.76,328.40 L287.38,330.80 L287.92,333.42 L288.38,336.33 L288.75,339.59 L289.04,343.36 L289.24,347.89 L289.36,353.90 Z M432.09,369.31 L432.05,384.72 L431.93,390.73 L431.73,395.26 L431.44,399.03 L431.07,402.30 L430.61,405.20 L430.07,407.83 L429.45,410.22 L428.74,412.42 L427.94,414.44 L427.05,416.32 L426.07,418.06 L424.99,419.67 L423.82,421.16 L422.54,422.54 L421.16,423.82 L419.67,424.99 L418.06,426.07 L416.32,427.05 L414.44,427.94 L412.42,428.74 L410.22,429.45 L407.83,430.07 L405.20,430.61 L402.30,431.07 L399.03,431.44 L395.26,431.73 L390.73,431.93 L384.72,432.05 L369.31,432.09 L353.90,432.05 L347.89,431.93 L343.36,431.73 L339.59,431.44 L336.33,431.07 L333.42,430.61 L330.80,430.07 L328.40,429.45 L326.21,428.74 L324.18,427.94 L322.30,427.05 L320.56,426.07 L318.95,424.99 L317.46,423.82 L316.08,422.54 L314.80,421.16 L313.63,419.67 L312.56,418.06 L311.57,416.32 L310.68,414.44 L309.89,412.42 L309.17,410.22 L308.55,407.83 L308.01,405.20 L307.56,402.30 L307.19,399.03 L306.90,395.26 L306.69,390.73 L306.57,384.72 L306.53,369.31 L306.57,353.90 L306.69,347.89 L306.90,343.36 L307.19,339.59 L307.56,336.33 L308.01,333.42 L308.55,330.80 L309.17,328.40 L309.89,326.21 L310.68,324.18 L311.57,322.30 L312.56,320.56 L313.63,318.95 L314.80,317.46 L316.08,316.08 L317.46,314.80 L318.95,313.63 L320.56,312.56 L322.30,311.57 L324.18,310.68 L326.21,309.89 L328.40,309.17 L330.80,308.55 L333.42,308.01 L336.33,307.56 L339.59,307.19 L343.36,306.90 L347.89,306.69 L353.90,306.57 L369.31,306.53 L384.72,306.57 L390.73,306.69 L395.26,306.90 L399.03,307.19 L402.30,307.56 L405.20,308.01 L407.83,308.55 L410.22,309.17 L412.42,309.89 L414.44,310.68 L416.32,311.57 L418.06,312.56 L419.67,313.63 L421.16,314.80 L422.54,316.08 L423.82,317.46 L424.99,318.95 L426.07,320.56 L427.05,322.30 L427.94,324.18 L428.74,326.21 L429.45,328.40 L430.07,330.80 L430.61,333.42 L431.07,336.33 L431.44,339.59 L431.73,343.36 L431.93,347.89 L432.05,353.90 Z M574.78,369.31 L574.74,384.72 L574.62,390.73 L574.41,395.26 L574.13,399.03 L573.75,402.30 L573.30,405.20 L572.76,407.83 L572.14,410.22 L571.43,412.42 L570.63,414.44 L569.74,416.32 L568.76,418.06 L567.68,419.67 L566.51,421.16 L565.23,422.54 L563.85,423.82 L562.36,424.99 L560.75,426.07 L559.01,427.05 L557.13,427.94 L555.11,428.74 L552.91,429.45 L550.51,430.07 L547.89,430.61 L544.98,431.07 L541.72,431.44 L537.95,431.73 L533.42,431.93 L527.41,432.05 L512.00,432.09 L496.59,432.05 L490.58,431.93 L486.05,431.73 L482.28,431.44 L479.02,431.07 L476.11,430.61 L473.49,430.07 L471.09,429.45 L468.89,428.74 L466.87,427.94 L464.99,427.05 L463.25,426.07 L461.64,424.99 L460.15,423.82 L458.77,422.54 L457.49,421.16 L456.32,419.67 L455.24,418.06 L454.26,416.32 L453.37,414.44 L452.57,412.42 L451.86,410.22 L451.24,407.83 L450.70,405.20 L450.25,402.30 L449.87,399.03 L449.59,395.26 L449.38,390.73 L449.26,384.72 L449.22,369.31 L449.26,353.90 L449.38,347.89 L449.59,343.36 L449.87,339.59 L450.25,336.33 L450.70,333.42 L451.24,330.80 L451.86,328.40 L452.57,326.21 L453.37,324.18 L454.26,322.30 L455.24,320.56 L456.32,318.95 L457.49,317.46 L458.77,316.08 L460.15,314.80 L461.64,313.63 L463.25,312.56 L464.99,311.57 L466.87,310.68 L468.89,309.89 L471.09,309.17 L473.49,308.55 L476.11,308.01 L479.02,307.56 L482.28,307.19 L486.05,306.90 L490.58,306.69 L496.59,306.57 L512.00,306.53 L527.41,306.57 L533.42,306.69 L537.95,306.90 L541.72,307.19 L544.98,307.56 L547.89,308.01 L550.51,308.55 L552.91,309.17 L555.11,309.89 L557.13,310.68 L559.01,311.57 L560.75,312.56 L562.36,313.63 L563.85,314.80 L565.23,316.08 L566.51,317.46 L567.68,318.95 L568.76,320.56 L569.74,322.30 L570.63,324.18 L571.43,326.21 L572.14,328.40 L572.76,330.80 L573.30,333.42 L573.75,336.33 L574.13,339.59 L574.41,343.36 L574.62,347.89 L574.74,353.90 Z M860.16,369.31 L860.12,384.72 L860.00,390.73 L859.79,395.26 L859.50,399.03 L859.13,402.30 L858.68,405.20 L858.14,407.83 L857.51,410.22 L856.80,412.42 L856.00,414.44 L855.11,416.32 L854.13,418.06 L853.06,419.67 L851.88,421.16 L850.61,422.54 L849.23,423.82 L847.73,424.99 L846.12,426.07 L844.39,427.05 L842.51,427.94 L840.48,428.74 L838.28,429.45 L835.89,430.07 L833.27,430.61 L830.36,431.07 L827.10,431.44 L823.33,431.73 L818.80,431.93 L812.79,432.05 L797.38,432.09 L781.97,432.05 L775.96,431.93 L771.42,431.73 L767.66,431.44 L764.39,431.07 L761.49,430.61 L758.86,430.07 L756.47,429.45 L754.27,428.74 L752.24,427.94 L750.37,427.05 L748.63,426.07 L747.02,424.99 L745.53,423.82 L744.15,422.54 L742.87,421.16 L741.70,419.67 L740.62,418.06 L739.64,416.32 L738.75,414.44 L737.95,412.42 L737.24,410.22 L736.62,407.83 L736.08,405.20 L735.62,402.30 L735.25,399.03 L734.96,395.26 L734.76,390.73 L734.64,384.72 L734.59,369.31 L734.64,353.90 L734.76,347.89 L734.96,343.36 L735.25,339.59 L735.62,336.33 L736.08,333.42 L736.62,330.80 L737.24,328.40 L737.95,326.21 L738.75,324.18 L739.64,322.30 L740.62,320.56 L741.70,318.95 L742.87,317.46 L744.15,316.08 L745.53,314.80 L747.02,313.63 L748.63,312.56 L750.37,311.57 L752.24,310.68 L754.27,309.89 L756.47,309.17 L758.86,308.55 L761.49,308.01 L764.39,307.56 L767.66,307.19 L771.42,306.90 L775.96,306.69 L781.97,306.57 L797.38,306.53 L812.79,306.57 L818.80,306.69 L823.33,306.90 L827.10,307.19 L830.36,307.56 L833.27,308.01 L835.89,308.55 L838.28,309.17 L840.48,309.89 L842.51,310.68 L844.39,311.57 L846.12,312.56 L847.73,313.63 L849.23,314.80 L850.61,316.08 L851.88,317.46 L853.06,318.95 L854.13,320.56 L855.11,322.30 L856.00,324.18 L856.80,326.21 L857.51,328.40 L858.14,330.80 L858.68,333.42 L859.13,336.33 L859.50,339.59 L859.79,343.36 L860.00,347.89 L860.12,353.90 Z M289.41,512.00 L289.36,527.41 L289.24,533.42 L289.04,537.95 L288.75,541.72 L288.38,544.98 L287.92,547.89 L287.38,550.51 L286.76,552.91 L286.05,555.11 L285.25,557.13 L284.36,559.01 L283.38,560.75 L282.30,562.36 L281.13,563.85 L279.85,565.23 L278.47,566.51 L276.98,567.68 L275.37,568.76 L273.63,569.74 L271.76,570.63 L269.73,571.43 L267.53,572.14 L265.14,572.76 L262.51,573.30 L259.61,573.75 L256.34,574.13 L252.58,574.41 L248.04,574.62 L242.03,574.74 L226.62,574.78 L211.21,574.74 L205.20,574.62 L200.67,574.41 L196.90,574.13 L193.64,573.75 L190.73,573.30 L188.11,572.76 L185.72,572.14 L183.52,571.43 L181.49,570.63 L179.61,569.74 L177.88,568.76 L176.27,567.68 L174.77,566.51 L173.39,565.23 L172.12,563.85 L170.94,562.36 L169.87,560.75 L168.89,559.01 L168.00,557.13 L167.20,555.11 L166.49,552.91 L165.86,550.51 L165.32,547.89 L164.87,544.98 L164.50,541.72 L164.21,537.95 L164.00,533.42 L163.88,527.41 L163.84,512.00 L163.88,496.59 L164.00,490.58 L164.21,486.05 L164.50,482.28 L164.87,479.02 L165.32,476.11 L165.86,473.49 L166.49,471.09 L167.20,468.89 L168.00,466.87 L168.89,464.99 L169.87,463.25 L170.94,461.64 L172.12,460.15 L173.39,458.77 L174.77,457.49 L176.27,456.32 L177.88,455.24 L179.61,454.26 L181.49,453.37 L183.52,452.57 L185.72,451.86 L188.11,451.24 L190.73,450.70 L193.64,450.25 L196.90,449.87 L200.67,449.59 L205.20,449.38 L211.21,449.26 L226.62,449.22 L242.03,449.26 L248.04,449.38 L252.58,449.59 L256.34,449.87 L259.61,450.25 L262.51,450.70 L265.14,451.24 L267.53,451.86 L269.73,452.57 L271.76,453.37 L273.63,454.26 L275.37,455.24 L276.98,456.32 L278.47,457.49 L279.85,458.77 L281.13,460.15 L282.30,461.64 L283.38,463.25 L284.36,464.99 L285.25,466.87 L286.05,468.89 L286.76,471.09 L287.38,473.49 L287.92,476.11 L288.38,479.02 L288.75,482.28 L289.04,486.05 L289.24,490.58 L289.36,496.59 Z M432.09,512.00 L432.05,527.41 L431.93,533.42 L431.73,537.95 L431.44,541.72 L431.07,544.98 L430.61,547.89 L430.07,550.51 L429.45,552.91 L428.74,555.11 L427.94,557.13 L427.05,559.01 L426.07,560.75 L424.99,562.36 L423.82,563.85 L422.54,565.23 L421.16,566.51 L419.67,567.68 L418.06,568.76 L416.32,569.74 L414.44,570.63 L412.42,571.43 L410.22,572.14 L407.83,572.76 L405.20,573.30 L402.30,573.75 L399.03,574.13 L395.26,574.41 L390.73,574.62 L384.72,574.74 L369.31,574.78 L353.90,574.74 L347.89,574.62 L343.36,574.41 L339.59,574.13 L336.33,573.75 L333.42,573.30 L330.80,572.76 L328.40,572.14 L326.21,571.43 L324.18,570.63 L322.30,569.74 L320.56,568.76 L318.95,567.68 L317.46,566.51 L316.08,565.23 L314.80,563.85 L313.63,562.36 L312.56,560.75 L311.57,559.01 L310.68,557.13 L309.89,555.11 L309.17,552.91 L308.55,550.51 L308.01,547.89 L307.56,544.98 L307.19,541.72 L306.90,537.95 L306.69,533.42 L306.57,527.41 L306.53,512.00 L306.57,496.59 L306.69,490.58 L306.90,486.05 L307.19,482.28 L307.56,479.02 L308.01,476.11 L308.55,473.49 L309.17,471.09 L309.89,468.89 L310.68,466.87 L311.57,464.99 L312.56,463.25 L313.63,461.64 L314.80,460.15 L316.08,458.77 L317.46,457.49 L318.95,456.32 L320.56,455.24 L322.30,454.26 L324.18,453.37 L326.21,452.57 L328.40,451.86 L330.80,451.24 L333.42,450.70 L336.33,450.25 L339.59,449.87 L343.36,449.59 L347.89,449.38 L353.90,449.26 L369.31,449.22 L384.72,449.26 L390.73,449.38 L395.26,449.59 L399.03,449.87 L402.30,450.25 L405.20,450.70 L407.83,451.24 L410.22,451.86 L412.42,452.57 L414.44,453.37 L416.32,454.26 L418.06,455.24 L419.67,456.32 L421.16,457.49 L422.54,458.77 L423.82,460.15 L424.99,461.64 L426.07,463.25 L427.05,464.99 L427.94,466.87 L428.74,468.89 L429.45,471.09 L430.07,473.49 L430.61,476.11 L431.07,479.02 L431.44,482.28 L431.73,486.05 L431.93,490.58 L432.05,496.59 Z M717.47,512.00 L717.43,527.41 L717.31,533.42 L717.10,537.95 L716.81,541.72 L716.44,544.98 L715.99,547.89 L715.45,550.51 L714.83,552.91 L714.11,555.11 L713.32,557.13 L712.43,559.01 L711.44,560.75 L710.37,562.36 L709.20,563.85 L707.92,565.23 L706.54,566.51 L705.05,567.68 L703.44,568.76 L701.70,569.74 L699.82,570.63 L697.79,571.43 L695.60,572.14 L693.20,572.76 L690.58,573.30 L687.67,573.75 L684.41,574.13 L680.64,574.41 L676.11,574.62 L670.10,574.74 L654.69,574.78 L639.28,574.74 L633.27,574.62 L628.74,574.41 L624.97,574.13 L621.70,573.75 L618.80,573.30 L616.17,572.76 L613.78,572.14 L611.58,571.43 L609.56,570.63 L607.68,569.74 L605.94,568.76 L604.33,567.68 L602.84,566.51 L601.46,565.23 L600.18,563.85 L599.01,562.36 L597.93,560.75 L596.95,559.01 L596.06,557.13 L595.26,555.11 L594.55,552.91 L593.93,550.51 L593.39,547.89 L592.93,544.98 L592.56,541.72 L592.27,537.95 L592.07,533.42 L591.95,527.41 L591.91,512.00 L591.95,496.59 L592.07,490.58 L592.27,486.05 L592.56,482.28 L592.93,479.02 L593.39,476.11 L593.93,473.49 L594.55,471.09 L595.26,468.89 L596.06,466.87 L596.95,464.99 L597.93,463.25 L599.01,461.64 L600.18,460.15 L601.46,458.77 L602.84,457.49 L604.33,456.32 L605.94,455.24 L607.68,454.26 L609.56,453.37 L611.58,452.57 L613.78,451.86 L616.17,451.24 L618.80,450.70 L621.70,450.25 L624.97,449.87 L628.74,449.59 L633.27,449.38 L639.28,449.26 L654.69,449.22 L670.10,449.26 L676.11,449.38 L680.64,449.59 L684.41,449.87 L687.67,450.25 L690.58,450.70 L693.20,451.24 L695.60,451.86 L697.79,452.57 L699.82,453.37 L701.70,454.26 L703.44,455.24 L705.05,456.32 L706.54,457.49 L707.92,458.77 L709.20,460.15 L710.37,461.64 L711.44,463.25 L712.43,464.99 L713.32,466.87 L714.11,468.89 L714.83,471.09 L715.45,473.49 L715.99,476.11 L716.44,479.02 L716.81,482.28 L717.10,486.05 L717.31,490.58 L717.43,496.59 Z M860.16,512.00 L860.12,527.41 L860.00,533.42 L859.79,537.95 L859.50,541.72 L859.13,544.98 L858.68,547.89 L858.14,550.51 L857.51,552.91 L856.80,555.11 L856.00,557.13 L855.11,559.01 L854.13,560.75 L853.06,562.36 L851.88,563.85 L850.61,565.23 L849.23,566.51 L847.73,567.68 L846.12,568.76 L844.39,569.74 L842.51,570.63 L840.48,571.43 L838.28,572.14 L835.89,572.76 L833.27,573.30 L830.36,573.75 L827.10,574.13 L823.33,574.41 L818.80,574.62 L812.79,574.74 L797.38,574.78 L781.97,574.74 L775.96,574.62 L771.42,574.41 L767.66,574.13 L764.39,573.75 L761.49,573.30 L758.86,572.76 L756.47,572.14 L754.27,571.43 L752.24,570.63 L750.37,569.74 L748.63,568.76 L747.02,567.68 L745.53,566.51 L744.15,565.23 L742.87,563.85 L741.70,562.36 L740.62,560.75 L739.64,559.01 L738.75,557.13 L737.95,555.11 L737.24,552.91 L736.62,550.51 L736.08,547.89 L735.62,544.98 L735.25,541.72 L734.96,537.95 L734.76,533.42 L734.64,527.41 L734.59,512.00 L734.64,496.59 L734.76,490.58 L734.96,486.05 L735.25,482.28 L735.62,479.02 L736.08,476.11 L736.62,473.49 L737.24,471.09 L737.95,468.89 L738.75,466.87 L739.64,464.99 L740.62,463.25 L741.70,461.64 L742.87,460.15 L744.15,458.77 L745.53,457.49 L747.02,456.32 L748.63,455.24 L750.37,454.26 L752.24,453.37 L754.27,452.57 L756.47,451.86 L758.86,451.24 L761.49,450.70 L764.39,450.25 L767.66,449.87 L771.42,449.59 L775.96,449.38 L781.97,449.26 L797.38,449.22 L812.79,449.26 L818.80,449.38 L823.33,449.59 L827.10,449.87 L830.36,450.25 L833.27,450.70 L835.89,451.24 L838.28,451.86 L840.48,452.57 L842.51,453.37 L844.39,454.26 L846.12,455.24 L847.73,456.32 L849.23,457.49 L850.61,458.77 L851.88,460.15 L853.06,461.64 L854.13,463.25 L855.11,464.99 L856.00,466.87 L856.80,468.89 L857.51,471.09 L858.14,473.49 L858.68,476.11 L859.13,479.02 L859.50,482.28 L859.79,486.05 L860.00,490.58 L860.12,496.59 Z M289.41,654.69 L289.36,670.10 L289.24,676.11 L289.04,680.64 L288.75,684.41 L288.38,687.67 L287.92,690.58 L287.38,693.20 L286.76,695.60 L286.05,697.79 L285.25,699.82 L284.36,701.70 L283.38,703.44 L282.30,705.05 L281.13,706.54 L279.85,707.92 L278.47,709.20 L276.98,710.37 L275.37,711.44 L273.63,712.43 L271.76,713.32 L269.73,714.11 L267.53,714.83 L265.14,715.45 L262.51,715.99 L259.61,716.44 L256.34,716.81 L252.58,717.10 L248.04,717.31 L242.03,717.43 L226.62,717.47 L211.21,717.43 L205.20,717.31 L200.67,717.10 L196.90,716.81 L193.64,716.44 L190.73,715.99 L188.11,715.45 L185.72,714.83 L183.52,714.11 L181.49,713.32 L179.61,712.43 L177.88,711.44 L176.27,710.37 L174.77,709.20 L173.39,707.92 L172.12,706.54 L170.94,705.05 L169.87,703.44 L168.89,701.70 L168.00,699.82 L167.20,697.79 L166.49,695.60 L165.86,693.20 L165.32,690.58 L164.87,687.67 L164.50,684.41 L164.21,680.64 L164.00,676.11 L163.88,670.10 L163.84,654.69 L163.88,639.28 L164.00,633.27 L164.21,628.74 L164.50,624.97 L164.87,621.70 L165.32,618.80 L165.86,616.17 L166.49,613.78 L167.20,611.58 L168.00,609.56 L168.89,607.68 L169.87,605.94 L170.94,604.33 L172.12,602.84 L173.39,601.46 L174.77,600.18 L176.27,599.01 L177.88,597.93 L179.61,596.95 L181.49,596.06 L183.52,595.26 L185.72,594.55 L188.11,593.93 L190.73,593.39 L193.64,592.93 L196.90,592.56 L200.67,592.27 L205.20,592.07 L211.21,591.95 L226.62,591.91 L242.03,591.95 L248.04,592.07 L252.58,592.27 L256.34,592.56 L259.61,592.93 L262.51,593.39 L265.14,593.93 L267.53,594.55 L269.73,595.26 L271.76,596.06 L273.63,596.95 L275.37,597.93 L276.98,599.01 L278.47,600.18 L279.85,601.46 L281.13,602.84 L282.30,604.33 L283.38,605.94 L284.36,607.68 L285.25,609.56 L286.05,611.58 L286.76,613.78 L287.38,616.17 L287.92,618.80 L288.38,621.70 L288.75,624.97 L289.04,628.74 L289.24,633.27 L289.36,639.28 Z M574.78,654.69 L574.74,670.10 L574.62,676.11 L574.41,680.64 L574.13,684.41 L573.75,687.67 L573.30,690.58 L572.76,693.20 L572.14,695.60 L571.43,697.79 L570.63,699.82 L569.74,701.70 L568.76,703.44 L567.68,705.05 L566.51,706.54 L565.23,707.92 L563.85,709.20 L562.36,710.37 L560.75,711.44 L559.01,712.43 L557.13,713.32 L555.11,714.11 L552.91,714.83 L550.51,715.45 L547.89,715.99 L544.98,716.44 L541.72,716.81 L537.95,717.10 L533.42,717.31 L527.41,717.43 L512.00,717.47 L496.59,717.43 L490.58,717.31 L486.05,717.10 L482.28,716.81 L479.02,716.44 L476.11,715.99 L473.49,715.45 L471.09,714.83 L468.89,714.11 L466.87,713.32 L464.99,712.43 L463.25,711.44 L461.64,710.37 L460.15,709.20 L458.77,707.92 L457.49,706.54 L456.32,705.05 L455.24,703.44 L454.26,701.70 L453.37,699.82 L452.57,697.79 L451.86,695.60 L451.24,693.20 L450.70,690.58 L450.25,687.67 L449.87,684.41 L449.59,680.64 L449.38,676.11 L449.26,670.10 L449.22,654.69 L449.26,639.28 L449.38,633.27 L449.59,628.74 L449.87,624.97 L450.25,621.70 L450.70,618.80 L451.24,616.17 L451.86,613.78 L452.57,611.58 L453.37,609.56 L454.26,607.68 L455.24,605.94 L456.32,604.33 L457.49,602.84 L458.77,601.46 L460.15,600.18 L461.64,599.01 L463.25,597.93 L464.99,596.95 L466.87,596.06 L468.89,595.26 L471.09,594.55 L473.49,593.93 L476.11,593.39 L479.02,592.93 L482.28,592.56 L486.05,592.27 L490.58,592.07 L496.59,591.95 L512.00,591.91 L527.41,591.95 L533.42,592.07 L537.95,592.27 L541.72,592.56 L544.98,592.93 L547.89,593.39 L550.51,593.93 L552.91,594.55 L555.11,595.26 L557.13,596.06 L559.01,596.95 L560.75,597.93 L562.36,599.01 L563.85,600.18 L565.23,601.46 L566.51,602.84 L567.68,604.33 L568.76,605.94 L569.74,607.68 L570.63,609.56 L571.43,611.58 L572.14,613.78 L572.76,616.17 L573.30,618.80 L573.75,621.70 L574.13,624.97 L574.41,628.74 L574.62,633.27 L574.74,639.28 Z M717.47,654.69 L717.43,670.10 L717.31,676.11 L717.10,680.64 L716.81,684.41 L716.44,687.67 L715.99,690.58 L715.45,693.20 L714.83,695.60 L714.11,697.79 L713.32,699.82 L712.43,701.70 L711.44,703.44 L710.37,705.05 L709.20,706.54 L707.92,707.92 L706.54,709.20 L705.05,710.37 L703.44,711.44 L701.70,712.43 L699.82,713.32 L697.79,714.11 L695.60,714.83 L693.20,715.45 L690.58,715.99 L687.67,716.44 L684.41,716.81 L680.64,717.10 L676.11,717.31 L670.10,717.43 L654.69,717.47 L639.28,717.43 L633.27,717.31 L628.74,717.10 L624.97,716.81 L621.70,716.44 L618.80,715.99 L616.17,715.45 L613.78,714.83 L611.58,714.11 L609.56,713.32 L607.68,712.43 L605.94,711.44 L604.33,710.37 L602.84,709.20 L601.46,707.92 L600.18,706.54 L599.01,705.05 L597.93,703.44 L596.95,701.70 L596.06,699.82 L595.26,697.79 L594.55,695.60 L593.93,693.20 L593.39,690.58 L592.93,687.67 L592.56,684.41 L592.27,680.64 L592.07,676.11 L591.95,670.10 L591.91,654.69 L591.95,639.28 L592.07,633.27 L592.27,628.74 L592.56,624.97 L592.93,621.70 L593.39,618.80 L593.93,616.17 L594.55,613.78 L595.26,611.58 L596.06,609.56 L596.95,607.68 L597.93,605.94 L599.01,604.33 L600.18,602.84 L601.46,601.46 L602.84,600.18 L604.33,599.01 L605.94,597.93 L607.68,596.95 L609.56,596.06 L611.58,595.26 L613.78,594.55 L616.17,593.93 L618.80,593.39 L621.70,592.93 L624.97,592.56 L628.74,592.27 L633.27,592.07 L639.28,591.95 L654.69,591.91 L670.10,591.95 L676.11,592.07 L680.64,592.27 L684.41,592.56 L687.67,592.93 L690.58,593.39 L693.20,593.93 L695.60,594.55 L697.79,595.26 L699.82,596.06 L701.70,596.95 L703.44,597.93 L705.05,599.01 L706.54,600.18 L707.92,601.46 L709.20,602.84 L710.37,604.33 L711.44,605.94 L712.43,607.68 L713.32,609.56 L714.11,611.58 L714.83,613.78 L715.45,616.17 L715.99,618.80 L716.44,621.70 L716.81,624.97 L717.10,628.74 L717.31,633.27 L717.43,639.28 Z M860.16,654.69 L860.12,670.10 L860.00,676.11 L859.79,680.64 L859.50,684.41 L859.13,687.67 L858.68,690.58 L858.14,693.20 L857.51,695.60 L856.80,697.79 L856.00,699.82 L855.11,701.70 L854.13,703.44 L853.06,705.05 L851.88,706.54 L850.61,707.92 L849.23,709.20 L847.73,710.37 L846.12,711.44 L844.39,712.43 L842.51,713.32 L840.48,714.11 L838.28,714.83 L835.89,715.45 L833.27,715.99 L830.36,716.44 L827.10,716.81 L823.33,717.10 L818.80,717.31 L812.79,717.43 L797.38,717.47 L781.97,717.43 L775.96,717.31 L771.42,717.10 L767.66,716.81 L764.39,716.44 L761.49,715.99 L758.86,715.45 L756.47,714.83 L754.27,714.11 L752.24,713.32 L750.37,712.43 L748.63,711.44 L747.02,710.37 L745.53,709.20 L744.15,707.92 L742.87,706.54 L741.70,705.05 L740.62,703.44 L739.64,701.70 L738.75,699.82 L737.95,697.79 L737.24,695.60 L736.62,693.20 L736.08,690.58 L735.62,687.67 L735.25,684.41 L734.96,680.64 L734.76,676.11 L734.64,670.10 L734.59,654.69 L734.64,639.28 L734.76,633.27 L734.96,628.74 L735.25,624.97 L735.62,621.70 L736.08,618.80 L736.62,616.17 L737.24,613.78 L737.95,611.58 L738.75,609.56 L739.64,607.68 L740.62,605.94 L741.70,604.33 L742.87,602.84 L744.15,601.46 L745.53,600.18 L747.02,599.01 L748.63,597.93 L750.37,596.95 L752.24,596.06 L754.27,595.26 L756.47,594.55 L758.86,593.93 L761.49,593.39 L764.39,592.93 L767.66,592.56 L771.42,592.27 L775.96,592.07 L781.97,591.95 L797.38,591.91 L812.79,591.95 L818.80,592.07 L823.33,592.27 L827.10,592.56 L830.36,592.93 L833.27,593.39 L835.89,593.93 L838.28,594.55 L840.48,595.26 L842.51,596.06 L844.39,596.95 L846.12,597.93 L847.73,599.01 L849.23,600.18 L850.61,601.46 L851.88,602.84 L853.06,604.33 L854.13,605.94 L855.11,607.68 L856.00,609.56 L856.80,611.58 L857.51,613.78 L858.14,616.17 L858.68,618.80 L859.13,621.70 L859.50,624.97 L859.79,628.74 L860.00,633.27 L860.12,639.28 Z"/></svg>
 +<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 780"><path fill="#141418" d="M475.4,71.2 A330,330 0 1 0 708.8,475.4 A245,245 0 1 1 475.4,71.2 Z"/></svg>
+diff --git a/apps/zgx/ui/chat_fixture.luau b/apps/zgx/ui/chat_fixture.luau
+index 1448515..efb2131 100644
+--- a/apps/zgx/ui/chat_fixture.luau
++++ b/apps/zgx/ui/chat_fixture.luau
+@@ -702,6 +702,8 @@ ui.command {
+ 	end,
+ }
+ stub.load_catalog = function() end
++stub.moon_preferred = function() end
++stub.moon_expand = function() end
+ stub.catalog_on = function(device: string?)
+ 	note(`catalog_on:{device or "here"}`)
+ end
 diff --git a/apps/zgx/ui/ds/composer.luau b/apps/zgx/ui/ds/composer.luau
-index 8514b1f..38ecafc 100644
+index 8514b1f..28250f1 100644
 --- a/apps/zgx/ui/ds/composer.luau
 +++ b/apps/zgx/ui/ds/composer.luau
 @@ -24,6 +24,7 @@ local context_usage = require("@self/context_usage")
@@ -758,7 +1669,20 @@ index 8514b1f..38ecafc 100644
  		end
  		value:set("")
  	end
-@@ -1103,6 +1107,31 @@ return ui.component(function(props: Props): Node
+@@ -1084,6 +1088,12 @@ return ui.component(function(props: Props): Node
+ 	local editor_width = ui.computed(function(): Length
+ 		local g = frame_geometry:get()
+ 		local dest = transition.destination:get()
++		-- Keep a capped editor at its measured wrap width through the opening
++		-- animation. Switching from a pixel width to 100% at the last frame
++		-- invalidates the highlighter's line cache on the next keystroke.
++		if dest.expanded and dest.natural_height > dest.height + 0.01 and pill_w:get() > 0 then
++			return Layout.measurement(pill_w:get()).width
++		end
+ 		local live = if math.abs(g.text.left - dest.text.left) > 0.01
+ 			or math.abs(g.text.right - dest.text.right) > 0.01
+ 			then pill_w:get()
+@@ -1103,6 +1113,31 @@ return ui.component(function(props: Props): Node
  		end
  	end
  
@@ -790,7 +1714,7 @@ index 8514b1f..38ecafc 100644
  	local attach = ui.show(dictating, Button {
  		tone = "secondary",
  		shape = "pill",
-@@ -1119,7 +1148,7 @@ return ui.component(function(props: Props): Node
+@@ -1119,7 +1154,7 @@ return ui.component(function(props: Props): Node
  		label = locale.t("ds.composer.attach"),
  		disabled = disabled,
  		on_click = props.on_attach,
@@ -799,7 +1723,18 @@ index 8514b1f..38ecafc 100644
  	})
  	local function side(): string
  		local below = props.menus_below
-@@ -1367,7 +1396,7 @@ return ui.component(function(props: Props): Node
+@@ -1208,7 +1243,9 @@ return ui.component(function(props: Props): Node
+ 		end
+ 		if next ~= level then
+ 			burst_steps += 1
+-			if burst_steps >= 4 and next < level then
++			-- There are six footer layouts (0..5). Allow every layout to
++			-- measure before suppressing oscillation during a width change.
++			if burst_steps >= 6 and next < level then
+ 				next = level
+ 			end
+ 		end
+@@ -1367,7 +1404,7 @@ return ui.component(function(props: Props): Node
  			end,
  			on_press = if spoken then spoken.on_send_press else nil,
  			on_click = send,
@@ -808,7 +1743,7 @@ index 8514b1f..38ecafc 100644
  		}
  	end
  	local send_button = ui.show(
-@@ -1626,8 +1655,12 @@ return ui.component(function(props: Props): Node
+@@ -1626,8 +1663,12 @@ return ui.component(function(props: Props): Node
  			local q = question()
  			if q then
  				return `question:{q.text}:{q.page or 1}:{if q.multi then 1 else 0}`
@@ -823,7 +1758,7 @@ index 8514b1f..38ecafc 100644
  			end
  			return nil
  		end, function(key: string): Node
-@@ -1653,12 +1686,61 @@ return ui.component(function(props: Props): Node
+@@ -1653,12 +1694,61 @@ return ui.component(function(props: Props): Node
  		cargo_strip,
  	}
  
@@ -831,7 +1766,7 @@ index 8514b1f..38ecafc 100644
 +	local hintSize = ui.use_state({ text = "", width = 0 })
 +	local briefSize = ui.use_state({ text = "", width = 0 })
 +	local candidate = ui.computed(function()
-+		if not props.suggestion or asking() or has_cargo() or dictating() or value:get() ~= "" then return nil end
++		if not props.suggestion or asking() or has_cargo() or dictating() or value:len() ~= 0 then return nil end
 +		return props.suggestion:get()
 +	end)
 +	local brief = ui.computed(function()
@@ -885,7 +1820,7 @@ index 8514b1f..38ecafc 100644
  		local own = props.placeholder :: any
  		if own == nil then
  			return locale.s("ds.composer.placeholder.default")
-@@ -1919,8 +2001,19 @@ return ui.component(function(props: Props): Node
+@@ -1919,8 +2009,19 @@ return ui.component(function(props: Props): Node
  						return true
  					end
  					if m.keys(e) then
@@ -893,9 +1828,9 @@ index 8514b1f..38ecafc 100644
 -					end
 +                        return true
 +                    end
-+                    if props.suggestion and not question() and not approval() and not dictating() and not has_cargo() and value:peek()=="" and not e.shift and not e.ctrl and not e.cmd and not e.alt then
++                    if (e.key=="Tab" or e.key=="Escape") and props.suggestion and not question() and not approval() and not dictating() and not has_cargo() and value:len()==0 and not e.shift and not e.ctrl and not e.cmd and not e.alt then
 +                        local suggested=suggestion:peek()
-+                        if suggested and (e.key=="Tab" or e.key=="Escape") then
++                        if suggested then
 +                            if props.dismiss_suggestion then props.dismiss_suggestion() end
 +                            if e.key=="Tab" then
 +                                value:set(suggested)
@@ -907,7 +1842,7 @@ index 8514b1f..38ecafc 100644
  					local q = question()
  					if q then
  						local d = string.match(e.key, "^(%d)$")
-@@ -1951,7 +2044,15 @@ return ui.component(function(props: Props): Node
+@@ -1951,7 +2052,15 @@ return ui.component(function(props: Props): Node
  						end
  						return false
  					end
@@ -924,7 +1859,7 @@ index 8514b1f..38ecafc 100644
  					if e.key == "Enter" and not e.shift and not enter_breaks then
  						if e.cmd and not has_text() and not has_cargo() and props.queue and props.on_queue_send then
  							local list = props.queue:peek()
-@@ -1985,6 +2086,16 @@ return ui.component(function(props: Props): Node
+@@ -1985,6 +2094,16 @@ return ui.component(function(props: Props): Node
  					return false
  				end,
  			}, { takes_paste = props.on_paste_image ~= nil or props.on_files ~= nil })),
@@ -941,7 +1876,7 @@ index 8514b1f..38ecafc 100644
  		},
  		ui.div {
  			absolute = true,
-@@ -2272,7 +2383,7 @@ return ui.component(function(props: Props): Node
+@@ -2272,7 +2391,7 @@ return ui.component(function(props: Props): Node
  				if props.usage
  					then ui.show(function(): boolean
  						local u = (props.usage :: () -> Usage?)()
@@ -1002,8 +1937,132 @@ index 3cc62a1..76b8537 100644
 -	["zeron-logo"] = [==[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 780"><path fill="currentColor" d="M167.41,247.31 L167.36,262.72 L167.24,268.73 L167.04,273.26 L166.75,277.03 L166.38,280.30 L165.92,283.20 L165.38,285.83 L164.76,288.22 L164.05,290.42 L163.25,292.44 L162.36,294.32 L161.38,296.06 L160.30,297.67 L159.13,299.16 L157.85,300.54 L156.47,301.82 L154.98,302.99 L153.37,304.07 L151.63,305.05 L149.76,305.94 L147.73,306.74 L145.53,307.45 L143.14,308.07 L140.51,308.61 L137.61,309.07 L134.34,309.44 L130.58,309.73 L126.04,309.93 L120.03,310.05 L104.62,310.09 L89.21,310.05 L83.20,309.93 L78.67,309.73 L74.90,309.44 L71.64,309.07 L68.73,308.61 L66.11,308.07 L63.72,307.45 L61.52,306.74 L59.49,305.94 L57.61,305.05 L55.88,304.07 L54.27,302.99 L52.77,301.82 L51.39,300.54 L50.12,299.16 L48.94,297.67 L47.87,296.06 L46.89,294.32 L46.00,292.44 L45.20,290.42 L44.49,288.22 L43.86,285.83 L43.32,283.20 L42.87,280.30 L42.50,277.03 L42.21,273.26 L42.00,268.73 L41.88,262.72 L41.84,247.31 L41.88,231.90 L42.00,225.89 L42.21,221.36 L42.50,217.59 L42.87,214.33 L43.32,211.42 L43.86,208.80 L44.49,206.40 L45.20,204.21 L46.00,202.18 L46.89,200.30 L47.87,198.56 L48.94,196.95 L50.12,195.46 L51.39,194.08 L52.77,192.80 L54.27,191.63 L55.88,190.56 L57.61,189.57 L59.49,188.68 L61.52,187.89 L63.72,187.17 L66.11,186.55 L68.73,186.01 L71.64,185.56 L74.90,185.19 L78.67,184.90 L83.20,184.69 L89.21,184.57 L104.62,184.53 L120.03,184.57 L126.04,184.69 L130.58,184.90 L134.34,185.19 L137.61,185.56 L140.51,186.01 L143.14,186.55 L145.53,187.17 L147.73,187.89 L149.76,188.68 L151.63,189.57 L153.37,190.56 L154.98,191.63 L156.47,192.80 L157.85,194.08 L159.13,195.46 L160.30,196.95 L161.38,198.56 L162.36,200.30 L163.25,202.18 L164.05,204.21 L164.76,206.40 L165.38,208.80 L165.92,211.42 L166.38,214.33 L166.75,217.59 L167.04,221.36 L167.24,225.89 L167.36,231.90 Z M310.09,247.31 L310.05,262.72 L309.93,268.73 L309.73,273.26 L309.44,277.03 L309.07,280.30 L308.61,283.20 L308.07,285.83 L307.45,288.22 L306.74,290.42 L305.94,292.44 L305.05,294.32 L304.07,296.06 L302.99,297.67 L301.82,299.16 L300.54,300.54 L299.16,301.82 L297.67,302.99 L296.06,304.07 L294.32,305.05 L292.44,305.94 L290.42,306.74 L288.22,307.45 L285.83,308.07 L283.20,308.61 L280.30,309.07 L277.03,309.44 L273.26,309.73 L268.73,309.93 L262.72,310.05 L247.31,310.09 L231.90,310.05 L225.89,309.93 L221.36,309.73 L217.59,309.44 L214.33,309.07 L211.42,308.61 L208.80,308.07 L206.40,307.45 L204.21,306.74 L202.18,305.94 L200.30,305.05 L198.56,304.07 L196.95,302.99 L195.46,301.82 L194.08,300.54 L192.80,299.16 L191.63,297.67 L190.56,296.06 L189.57,294.32 L188.68,292.44 L187.89,290.42 L187.17,288.22 L186.55,285.83 L186.01,283.20 L185.56,280.30 L185.19,277.03 L184.90,273.26 L184.69,268.73 L184.57,262.72 L184.53,247.31 L184.57,231.90 L184.69,225.89 L184.90,221.36 L185.19,217.59 L185.56,214.33 L186.01,211.42 L186.55,208.80 L187.17,206.40 L187.89,204.21 L188.68,202.18 L189.57,200.30 L190.56,198.56 L191.63,196.95 L192.80,195.46 L194.08,194.08 L195.46,192.80 L196.95,191.63 L198.56,190.56 L200.30,189.57 L202.18,188.68 L204.21,187.89 L206.40,187.17 L208.80,186.55 L211.42,186.01 L214.33,185.56 L217.59,185.19 L221.36,184.90 L225.89,184.69 L231.90,184.57 L247.31,184.53 L262.72,184.57 L268.73,184.69 L273.26,184.90 L277.03,185.19 L280.30,185.56 L283.20,186.01 L285.83,186.55 L288.22,187.17 L290.42,187.89 L292.44,188.68 L294.32,189.57 L296.06,190.56 L297.67,191.63 L299.16,192.80 L300.54,194.08 L301.82,195.46 L302.99,196.95 L304.07,198.56 L305.05,200.30 L305.94,202.18 L306.74,204.21 L307.45,206.40 L308.07,208.80 L308.61,211.42 L309.07,214.33 L309.44,217.59 L309.73,221.36 L309.93,225.89 L310.05,231.90 Z M452.78,247.31 L452.74,262.72 L452.62,268.73 L452.41,273.26 L452.13,277.03 L451.75,280.30 L451.30,283.20 L450.76,285.83 L450.14,288.22 L449.43,290.42 L448.63,292.44 L447.74,294.32 L446.76,296.06 L445.68,297.67 L444.51,299.16 L443.23,300.54 L441.85,301.82 L440.36,302.99 L438.75,304.07 L437.01,305.05 L435.13,305.94 L433.11,306.74 L430.91,307.45 L428.51,308.07 L425.89,308.61 L422.98,309.07 L419.72,309.44 L415.95,309.73 L411.42,309.93 L405.41,310.05 L390.00,310.09 L374.59,310.05 L368.58,309.93 L364.05,309.73 L360.28,309.44 L357.02,309.07 L354.11,308.61 L351.49,308.07 L349.09,307.45 L346.89,306.74 L344.87,305.94 L342.99,305.05 L341.25,304.07 L339.64,302.99 L338.15,301.82 L336.77,300.54 L335.49,299.16 L334.32,297.67 L333.24,296.06 L332.26,294.32 L331.37,292.44 L330.57,290.42 L329.86,288.22 L329.24,285.83 L328.70,283.20 L328.25,280.30 L327.87,277.03 L327.59,273.26 L327.38,268.73 L327.26,262.72 L327.22,247.31 L327.26,231.90 L327.38,225.89 L327.59,221.36 L327.87,217.59 L328.25,214.33 L328.70,211.42 L329.24,208.80 L329.86,206.40 L330.57,204.21 L331.37,202.18 L332.26,200.30 L333.24,198.56 L334.32,196.95 L335.49,195.46 L336.77,194.08 L338.15,192.80 L339.64,191.63 L341.25,190.56 L342.99,189.57 L344.87,188.68 L346.89,187.89 L349.09,187.17 L351.49,186.55 L354.11,186.01 L357.02,185.56 L360.28,185.19 L364.05,184.90 L368.58,184.69 L374.59,184.57 L390.00,184.53 L405.41,184.57 L411.42,184.69 L415.95,184.90 L419.72,185.19 L422.98,185.56 L425.89,186.01 L428.51,186.55 L430.91,187.17 L433.11,187.89 L435.13,188.68 L437.01,189.57 L438.75,190.56 L440.36,191.63 L441.85,192.80 L443.23,194.08 L444.51,195.46 L445.68,196.95 L446.76,198.56 L447.74,200.30 L448.63,202.18 L449.43,204.21 L450.14,206.40 L450.76,208.80 L451.30,211.42 L451.75,214.33 L452.13,217.59 L452.41,221.36 L452.62,225.89 L452.74,231.90 Z M738.16,247.31 L738.12,262.72 L738.00,268.73 L737.79,273.26 L737.50,277.03 L737.13,280.30 L736.68,283.20 L736.14,285.83 L735.51,288.22 L734.80,290.42 L734.00,292.44 L733.11,294.32 L732.13,296.06 L731.06,297.67 L729.88,299.16 L728.61,300.54 L727.23,301.82 L725.73,302.99 L724.12,304.07 L722.39,305.05 L720.51,305.94 L718.48,306.74 L716.28,307.45 L713.89,308.07 L711.27,308.61 L708.36,309.07 L705.10,309.44 L701.33,309.73 L696.80,309.93 L690.79,310.05 L675.38,310.09 L659.97,310.05 L653.96,309.93 L649.42,309.73 L645.66,309.44 L642.39,309.07 L639.49,308.61 L636.86,308.07 L634.47,307.45 L632.27,306.74 L630.24,305.94 L628.37,305.05 L626.63,304.07 L625.02,302.99 L623.53,301.82 L622.15,300.54 L620.87,299.16 L619.70,297.67 L618.62,296.06 L617.64,294.32 L616.75,292.44 L615.95,290.42 L615.24,288.22 L614.62,285.83 L614.08,283.20 L613.62,280.30 L613.25,277.03 L612.96,273.26 L612.76,268.73 L612.64,262.72 L612.59,247.31 L612.64,231.90 L612.76,225.89 L612.96,221.36 L613.25,217.59 L613.62,214.33 L614.08,211.42 L614.62,208.80 L615.24,206.40 L615.95,204.21 L616.75,202.18 L617.64,200.30 L618.62,198.56 L619.70,196.95 L620.87,195.46 L622.15,194.08 L623.53,192.80 L625.02,191.63 L626.63,190.56 L628.37,189.57 L630.24,188.68 L632.27,187.89 L634.47,187.17 L636.86,186.55 L639.49,186.01 L642.39,185.56 L645.66,185.19 L649.42,184.90 L653.96,184.69 L659.97,184.57 L675.38,184.53 L690.79,184.57 L696.80,184.69 L701.33,184.90 L705.10,185.19 L708.36,185.56 L711.27,186.01 L713.89,186.55 L716.28,187.17 L718.48,187.89 L720.51,188.68 L722.39,189.57 L724.12,190.56 L725.73,191.63 L727.23,192.80 L728.61,194.08 L729.88,195.46 L731.06,196.95 L732.13,198.56 L733.11,200.30 L734.00,202.18 L734.80,204.21 L735.51,206.40 L736.14,208.80 L736.68,211.42 L737.13,214.33 L737.50,217.59 L737.79,221.36 L738.00,225.89 L738.12,231.90 Z M167.41,390.00 L167.36,405.41 L167.24,411.42 L167.04,415.95 L166.75,419.72 L166.38,422.98 L165.92,425.89 L165.38,428.51 L164.76,430.91 L164.05,433.11 L163.25,435.13 L162.36,437.01 L161.38,438.75 L160.30,440.36 L159.13,441.85 L157.85,443.23 L156.47,444.51 L154.98,445.68 L153.37,446.76 L151.63,447.74 L149.76,448.63 L147.73,449.43 L145.53,450.14 L143.14,450.76 L140.51,451.30 L137.61,451.75 L134.34,452.13 L130.58,452.41 L126.04,452.62 L120.03,452.74 L104.62,452.78 L89.21,452.74 L83.20,452.62 L78.67,452.41 L74.90,452.13 L71.64,451.75 L68.73,451.30 L66.11,450.76 L63.72,450.14 L61.52,449.43 L59.49,448.63 L57.61,447.74 L55.88,446.76 L54.27,445.68 L52.77,444.51 L51.39,443.23 L50.12,441.85 L48.94,440.36 L47.87,438.75 L46.89,437.01 L46.00,435.13 L45.20,433.11 L44.49,430.91 L43.86,428.51 L43.32,425.89 L42.87,422.98 L42.50,419.72 L42.21,415.95 L42.00,411.42 L41.88,405.41 L41.84,390.00 L41.88,374.59 L42.00,368.58 L42.21,364.05 L42.50,360.28 L42.87,357.02 L43.32,354.11 L43.86,351.49 L44.49,349.09 L45.20,346.89 L46.00,344.87 L46.89,342.99 L47.87,341.25 L48.94,339.64 L50.12,338.15 L51.39,336.77 L52.77,335.49 L54.27,334.32 L55.88,333.24 L57.61,332.26 L59.49,331.37 L61.52,330.57 L63.72,329.86 L66.11,329.24 L68.73,328.70 L71.64,328.25 L74.90,327.87 L78.67,327.59 L83.20,327.38 L89.21,327.26 L104.62,327.22 L120.03,327.26 L126.04,327.38 L130.58,327.59 L134.34,327.87 L137.61,328.25 L140.51,328.70 L143.14,329.24 L145.53,329.86 L147.73,330.57 L149.76,331.37 L151.63,332.26 L153.37,333.24 L154.98,334.32 L156.47,335.49 L157.85,336.77 L159.13,338.15 L160.30,339.64 L161.38,341.25 L162.36,342.99 L163.25,344.87 L164.05,346.89 L164.76,349.09 L165.38,351.49 L165.92,354.11 L166.38,357.02 L166.75,360.28 L167.04,364.05 L167.24,368.58 L167.36,374.59 Z M310.09,390.00 L310.05,405.41 L309.93,411.42 L309.73,415.95 L309.44,419.72 L309.07,422.98 L308.61,425.89 L308.07,428.51 L307.45,430.91 L306.74,433.11 L305.94,435.13 L305.05,437.01 L304.07,438.75 L302.99,440.36 L301.82,441.85 L300.54,443.23 L299.16,444.51 L297.67,445.68 L296.06,446.76 L294.32,447.74 L292.44,448.63 L290.42,449.43 L288.22,450.14 L285.83,450.76 L283.20,451.30 L280.30,451.75 L277.03,452.13 L273.26,452.41 L268.73,452.62 L262.72,452.74 L247.31,452.78 L231.90,452.74 L225.89,452.62 L221.36,452.41 L217.59,452.13 L214.33,451.75 L211.42,451.30 L208.80,450.76 L206.40,450.14 L204.21,449.43 L202.18,448.63 L200.30,447.74 L198.56,446.76 L196.95,445.68 L195.46,444.51 L194.08,443.23 L192.80,441.85 L191.63,440.36 L190.56,438.75 L189.57,437.01 L188.68,435.13 L187.89,433.11 L187.17,430.91 L186.55,428.51 L186.01,425.89 L185.56,422.98 L185.19,419.72 L184.90,415.95 L184.69,411.42 L184.57,405.41 L184.53,390.00 L184.57,374.59 L184.69,368.58 L184.90,364.05 L185.19,360.28 L185.56,357.02 L186.01,354.11 L186.55,351.49 L187.17,349.09 L187.89,346.89 L188.68,344.87 L189.57,342.99 L190.56,341.25 L191.63,339.64 L192.80,338.15 L194.08,336.77 L195.46,335.49 L196.95,334.32 L198.56,333.24 L200.30,332.26 L202.18,331.37 L204.21,330.57 L206.40,329.86 L208.80,329.24 L211.42,328.70 L214.33,328.25 L217.59,327.87 L221.36,327.59 L225.89,327.38 L231.90,327.26 L247.31,327.22 L262.72,327.26 L268.73,327.38 L273.26,327.59 L277.03,327.87 L280.30,328.25 L283.20,328.70 L285.83,329.24 L288.22,329.86 L290.42,330.57 L292.44,331.37 L294.32,332.26 L296.06,333.24 L297.67,334.32 L299.16,335.49 L300.54,336.77 L301.82,338.15 L302.99,339.64 L304.07,341.25 L305.05,342.99 L305.94,344.87 L306.74,346.89 L307.45,349.09 L308.07,351.49 L308.61,354.11 L309.07,357.02 L309.44,360.28 L309.73,364.05 L309.93,368.58 L310.05,374.59 Z M595.47,390.00 L595.43,405.41 L595.31,411.42 L595.10,415.95 L594.81,419.72 L594.44,422.98 L593.99,425.89 L593.45,428.51 L592.83,430.91 L592.11,433.11 L591.32,435.13 L590.43,437.01 L589.44,438.75 L588.37,440.36 L587.20,441.85 L585.92,443.23 L584.54,444.51 L583.05,445.68 L581.44,446.76 L579.70,447.74 L577.82,448.63 L575.79,449.43 L573.60,450.14 L571.20,450.76 L568.58,451.30 L565.67,451.75 L562.41,452.13 L558.64,452.41 L554.11,452.62 L548.10,452.74 L532.69,452.78 L517.28,452.74 L511.27,452.62 L506.74,452.41 L502.97,452.13 L499.70,451.75 L496.80,451.30 L494.17,450.76 L491.78,450.14 L489.58,449.43 L487.56,448.63 L485.68,447.74 L483.94,446.76 L482.33,445.68 L480.84,444.51 L479.46,443.23 L478.18,441.85 L477.01,440.36 L475.93,438.75 L474.95,437.01 L474.06,435.13 L473.26,433.11 L472.55,430.91 L471.93,428.51 L471.39,425.89 L470.93,422.98 L470.56,419.72 L470.27,415.95 L470.07,411.42 L469.95,405.41 L469.91,390.00 L469.95,374.59 L470.07,368.58 L470.27,364.05 L470.56,360.28 L470.93,357.02 L471.39,354.11 L471.93,351.49 L472.55,349.09 L473.26,346.89 L474.06,344.87 L474.95,342.99 L475.93,341.25 L477.01,339.64 L478.18,338.15 L479.46,336.77 L480.84,335.49 L482.33,334.32 L483.94,333.24 L485.68,332.26 L487.56,331.37 L489.58,330.57 L491.78,329.86 L494.17,329.24 L496.80,328.70 L499.70,328.25 L502.97,327.87 L506.74,327.59 L511.27,327.38 L517.28,327.26 L532.69,327.22 L548.10,327.26 L554.11,327.38 L558.64,327.59 L562.41,327.87 L565.67,328.25 L568.58,328.70 L571.20,329.24 L573.60,329.86 L575.79,330.57 L577.82,331.37 L579.70,332.26 L581.44,333.24 L583.05,334.32 L584.54,335.49 L585.92,336.77 L587.20,338.15 L588.37,339.64 L589.44,341.25 L590.43,342.99 L591.32,344.87 L592.11,346.89 L592.83,349.09 L593.45,351.49 L593.99,354.11 L594.44,357.02 L594.81,360.28 L595.10,364.05 L595.31,368.58 L595.43,374.59 Z M738.16,390.00 L738.12,405.41 L738.00,411.42 L737.79,415.95 L737.50,419.72 L737.13,422.98 L736.68,425.89 L736.14,428.51 L735.51,430.91 L734.80,433.11 L734.00,435.13 L733.11,437.01 L732.13,438.75 L731.06,440.36 L729.88,441.85 L728.61,443.23 L727.23,444.51 L725.73,445.68 L724.12,446.76 L722.39,447.74 L720.51,448.63 L718.48,449.43 L716.28,450.14 L713.89,450.76 L711.27,451.30 L708.36,451.75 L705.10,452.13 L701.33,452.41 L696.80,452.62 L690.79,452.74 L675.38,452.78 L659.97,452.74 L653.96,452.62 L649.42,452.41 L645.66,452.13 L642.39,451.75 L639.49,451.30 L636.86,450.76 L634.47,450.14 L632.27,449.43 L630.24,448.63 L628.37,447.74 L626.63,446.76 L625.02,445.68 L623.53,444.51 L622.15,443.23 L620.87,441.85 L619.70,440.36 L618.62,438.75 L617.64,437.01 L616.75,435.13 L615.95,433.11 L615.24,430.91 L614.62,428.51 L614.08,425.89 L613.62,422.98 L613.25,419.72 L612.96,415.95 L612.76,411.42 L612.64,405.41 L612.59,390.00 L612.64,374.59 L612.76,368.58 L612.96,364.05 L613.25,360.28 L613.62,357.02 L614.08,354.11 L614.62,351.49 L615.24,349.09 L615.95,346.89 L616.75,344.87 L617.64,342.99 L618.62,341.25 L619.70,339.64 L620.87,338.15 L622.15,336.77 L623.53,335.49 L625.02,334.32 L626.63,333.24 L628.37,332.26 L630.24,331.37 L632.27,330.57 L634.47,329.86 L636.86,329.24 L639.49,328.70 L642.39,328.25 L645.66,327.87 L649.42,327.59 L653.96,327.38 L659.97,327.26 L675.38,327.22 L690.79,327.26 L696.80,327.38 L701.33,327.59 L705.10,327.87 L708.36,328.25 L711.27,328.70 L713.89,329.24 L716.28,329.86 L718.48,330.57 L720.51,331.37 L722.39,332.26 L724.12,333.24 L725.73,334.32 L727.23,335.49 L728.61,336.77 L729.88,338.15 L731.06,339.64 L732.13,341.25 L733.11,342.99 L734.00,344.87 L734.80,346.89 L735.51,349.09 L736.14,351.49 L736.68,354.11 L737.13,357.02 L737.50,360.28 L737.79,364.05 L738.00,368.58 L738.12,374.59 Z M167.41,532.69 L167.36,548.10 L167.24,554.11 L167.04,558.64 L166.75,562.41 L166.38,565.67 L165.92,568.58 L165.38,571.20 L164.76,573.60 L164.05,575.79 L163.25,577.82 L162.36,579.70 L161.38,581.44 L160.30,583.05 L159.13,584.54 L157.85,585.92 L156.47,587.20 L154.98,588.37 L153.37,589.44 L151.63,590.43 L149.76,591.32 L147.73,592.11 L145.53,592.83 L143.14,593.45 L140.51,593.99 L137.61,594.44 L134.34,594.81 L130.58,595.10 L126.04,595.31 L120.03,595.43 L104.62,595.47 L89.21,595.43 L83.20,595.31 L78.67,595.10 L74.90,594.81 L71.64,594.44 L68.73,593.99 L66.11,593.45 L63.72,592.83 L61.52,592.11 L59.49,591.32 L57.61,590.43 L55.88,589.44 L54.27,588.37 L52.77,587.20 L51.39,585.92 L50.12,584.54 L48.94,583.05 L47.87,581.44 L46.89,579.70 L46.00,577.82 L45.20,575.79 L44.49,573.60 L43.86,571.20 L43.32,568.58 L42.87,565.67 L42.50,562.41 L42.21,558.64 L42.00,554.11 L41.88,548.10 L41.84,532.69 L41.88,517.28 L42.00,511.27 L42.21,506.74 L42.50,502.97 L42.87,499.70 L43.32,496.80 L43.86,494.17 L44.49,491.78 L45.20,489.58 L46.00,487.56 L46.89,485.68 L47.87,483.94 L48.94,482.33 L50.12,480.84 L51.39,479.46 L52.77,478.18 L54.27,477.01 L55.88,475.93 L57.61,474.95 L59.49,474.06 L61.52,473.26 L63.72,472.55 L66.11,471.93 L68.73,471.39 L71.64,470.93 L74.90,470.56 L78.67,470.27 L83.20,470.07 L89.21,469.95 L104.62,469.91 L120.03,469.95 L126.04,470.07 L130.58,470.27 L134.34,470.56 L137.61,470.93 L140.51,471.39 L143.14,471.93 L145.53,472.55 L147.73,473.26 L149.76,474.06 L151.63,474.95 L153.37,475.93 L154.98,477.01 L156.47,478.18 L157.85,479.46 L159.13,480.84 L160.30,482.33 L161.38,483.94 L162.36,485.68 L163.25,487.56 L164.05,489.58 L164.76,491.78 L165.38,494.17 L165.92,496.80 L166.38,499.70 L166.75,502.97 L167.04,506.74 L167.24,511.27 L167.36,517.28 Z M452.78,532.69 L452.74,548.10 L452.62,554.11 L452.41,558.64 L452.13,562.41 L451.75,565.67 L451.30,568.58 L450.76,571.20 L450.14,573.60 L449.43,575.79 L448.63,577.82 L447.74,579.70 L446.76,581.44 L445.68,583.05 L444.51,584.54 L443.23,585.92 L441.85,587.20 L440.36,588.37 L438.75,589.44 L437.01,590.43 L435.13,591.32 L433.11,592.11 L430.91,592.83 L428.51,593.45 L425.89,593.99 L422.98,594.44 L419.72,594.81 L415.95,595.10 L411.42,595.31 L405.41,595.43 L390.00,595.47 L374.59,595.43 L368.58,595.31 L364.05,595.10 L360.28,594.81 L357.02,594.44 L354.11,593.99 L351.49,593.45 L349.09,592.83 L346.89,592.11 L344.87,591.32 L342.99,590.43 L341.25,589.44 L339.64,588.37 L338.15,587.20 L336.77,585.92 L335.49,584.54 L334.32,583.05 L333.24,581.44 L332.26,579.70 L331.37,577.82 L330.57,575.79 L329.86,573.60 L329.24,571.20 L328.70,568.58 L328.25,565.67 L327.87,562.41 L327.59,558.64 L327.38,554.11 L327.26,548.10 L327.22,532.69 L327.26,517.28 L327.38,511.27 L327.59,506.74 L327.87,502.97 L328.25,499.70 L328.70,496.80 L329.24,494.17 L329.86,491.78 L330.57,489.58 L331.37,487.56 L332.26,485.68 L333.24,483.94 L334.32,482.33 L335.49,480.84 L336.77,479.46 L338.15,478.18 L339.64,477.01 L341.25,475.93 L342.99,474.95 L344.87,474.06 L346.89,473.26 L349.09,472.55 L351.49,471.93 L354.11,471.39 L357.02,470.93 L360.28,470.56 L364.05,470.27 L368.58,470.07 L374.59,469.95 L390.00,469.91 L405.41,469.95 L411.42,470.07 L415.95,470.27 L419.72,470.56 L422.98,470.93 L425.89,471.39 L428.51,471.93 L430.91,472.55 L433.11,473.26 L435.13,474.06 L437.01,474.95 L438.75,475.93 L440.36,477.01 L441.85,478.18 L443.23,479.46 L444.51,480.84 L445.68,482.33 L446.76,483.94 L447.74,485.68 L448.63,487.56 L449.43,489.58 L450.14,491.78 L450.76,494.17 L451.30,496.80 L451.75,499.70 L452.13,502.97 L452.41,506.74 L452.62,511.27 L452.74,517.28 Z M595.47,532.69 L595.43,548.10 L595.31,554.11 L595.10,558.64 L594.81,562.41 L594.44,565.67 L593.99,568.58 L593.45,571.20 L592.83,573.60 L592.11,575.79 L591.32,577.82 L590.43,579.70 L589.44,581.44 L588.37,583.05 L587.20,584.54 L585.92,585.92 L584.54,587.20 L583.05,588.37 L581.44,589.44 L579.70,590.43 L577.82,591.32 L575.79,592.11 L573.60,592.83 L571.20,593.45 L568.58,593.99 L565.67,594.44 L562.41,594.81 L558.64,595.10 L554.11,595.31 L548.10,595.43 L532.69,595.47 L517.28,595.43 L511.27,595.31 L506.74,595.10 L502.97,594.81 L499.70,594.44 L496.80,593.99 L494.17,593.45 L491.78,592.83 L489.58,592.11 L487.56,591.32 L485.68,590.43 L483.94,589.44 L482.33,588.37 L480.84,587.20 L479.46,585.92 L478.18,584.54 L477.01,583.05 L475.93,581.44 L474.95,579.70 L474.06,577.82 L473.26,575.79 L472.55,573.60 L471.93,571.20 L471.39,568.58 L470.93,565.67 L470.56,562.41 L470.27,558.64 L470.07,554.11 L469.95,548.10 L469.91,532.69 L469.95,517.28 L470.07,511.27 L470.27,506.74 L470.56,502.97 L470.93,499.70 L471.39,496.80 L471.93,494.17 L472.55,491.78 L473.26,489.58 L474.06,487.56 L474.95,485.68 L475.93,483.94 L477.01,482.33 L478.18,480.84 L479.46,479.46 L480.84,478.18 L482.33,477.01 L483.94,475.93 L485.68,474.95 L487.56,474.06 L489.58,473.26 L491.78,472.55 L494.17,471.93 L496.80,471.39 L499.70,470.93 L502.97,470.56 L506.74,470.27 L511.27,470.07 L517.28,469.95 L532.69,469.91 L548.10,469.95 L554.11,470.07 L558.64,470.27 L562.41,470.56 L565.67,470.93 L568.58,471.39 L571.20,471.93 L573.60,472.55 L575.79,473.26 L577.82,474.06 L579.70,474.95 L581.44,475.93 L583.05,477.01 L584.54,478.18 L585.92,479.46 L587.20,480.84 L588.37,482.33 L589.44,483.94 L590.43,485.68 L591.32,487.56 L592.11,489.58 L592.83,491.78 L593.45,494.17 L593.99,496.80 L594.44,499.70 L594.81,502.97 L595.10,506.74 L595.31,511.27 L595.43,517.28 Z M738.16,532.69 L738.12,548.10 L738.00,554.11 L737.79,558.64 L737.50,562.41 L737.13,565.67 L736.68,568.58 L736.14,571.20 L735.51,573.60 L734.80,575.79 L734.00,577.82 L733.11,579.70 L732.13,581.44 L731.06,583.05 L729.88,584.54 L728.61,585.92 L727.23,587.20 L725.73,588.37 L724.12,589.44 L722.39,590.43 L720.51,591.32 L718.48,592.11 L716.28,592.83 L713.89,593.45 L711.27,593.99 L708.36,594.44 L705.10,594.81 L701.33,595.10 L696.80,595.31 L690.79,595.43 L675.38,595.47 L659.97,595.43 L653.96,595.31 L649.42,595.10 L645.66,594.81 L642.39,594.44 L639.49,593.99 L636.86,593.45 L634.47,592.83 L632.27,592.11 L630.24,591.32 L628.37,590.43 L626.63,589.44 L625.02,588.37 L623.53,587.20 L622.15,585.92 L620.87,584.54 L619.70,583.05 L618.62,581.44 L617.64,579.70 L616.75,577.82 L615.95,575.79 L615.24,573.60 L614.62,571.20 L614.08,568.58 L613.62,565.67 L613.25,562.41 L612.96,558.64 L612.76,554.11 L612.64,548.10 L612.59,532.69 L612.64,517.28 L612.76,511.27 L612.96,506.74 L613.25,502.97 L613.62,499.70 L614.08,496.80 L614.62,494.17 L615.24,491.78 L615.95,489.58 L616.75,487.56 L617.64,485.68 L618.62,483.94 L619.70,482.33 L620.87,480.84 L622.15,479.46 L623.53,478.18 L625.02,477.01 L626.63,475.93 L628.37,474.95 L630.24,474.06 L632.27,473.26 L634.47,472.55 L636.86,471.93 L639.49,471.39 L642.39,470.93 L645.66,470.56 L649.42,470.27 L653.96,470.07 L659.97,469.95 L675.38,469.91 L690.79,469.95 L696.80,470.07 L701.33,470.27 L705.10,470.56 L708.36,470.93 L711.27,471.39 L713.89,471.93 L716.28,472.55 L718.48,473.26 L720.51,474.06 L722.39,474.95 L724.12,475.93 L725.73,477.01 L727.23,478.18 L728.61,479.46 L729.88,480.84 L731.06,482.33 L732.13,483.94 L733.11,485.68 L734.00,487.56 L734.80,489.58 L735.51,491.78 L736.14,494.17 L736.68,496.80 L737.13,499.70 L737.50,502.97 L737.79,506.74 L738.00,511.27 L738.12,517.28 Z"/></svg>]==],
 +	["zeron-logo"] = [==[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 780"><path fill="currentColor" d="M475.4,71.2 A330,330 0 1 0 708.8,475.4 A245,245 0 1 1 475.4,71.2 Z"/></svg>]==],
  }
+diff --git a/apps/zgx/ui/ds/material.luau b/apps/zgx/ui/ds/material.luau
+index 64a192d..bf5bf31 100644
+--- a/apps/zgx/ui/ds/material.luau
++++ b/apps/zgx/ui/ds/material.luau
+@@ -5,6 +5,15 @@ local glass_tint = require("@self/glass_tint")
+ local M = {}
+ 
+ M.frosted = ui.persist("frosted", true)
++-- Keep the original on/off preference for existing profiles, onboarding
++-- and the command palette. Only Windows has an override of OS acrylic.
++M.force_frosted = ui.persist("force_frosted", false)
++-- Plugins also load this module. They cannot read the host's private
++-- window controls and should continue to follow their normal material.
++local has_acrylic, acrylic = pcall(ui.shared, "window.acrylic_supported", nil :: boolean?)
++local has_legacy, blur = pcall(ui.shared, "window.legacy_blur", false)
++M.acrylic = if has_acrylic then acrylic else ui.state("moon_acrylic", nil :: boolean?)
++local legacy = if has_legacy then blur else ui.state("moon_legacy", false)
+ 
+ M.blur = ui.shared("window.blur", nil :: number?)
+ 
+@@ -39,8 +48,56 @@ local system_solid: State<boolean>? = if ok then shared :: any else nil
+ local ok_blur, popups_blur = pcall(ui.shared, "system.popups_blur", true)
+ local menus_blur: State<boolean>? = if ok_blur then popups_blur :: any else nil
+ 
++function M.system_solid(): boolean
++	return M.acrylic:get() == false or prefers.reduced_transparency:get() or (system_solid ~= nil and system_solid:get())
++end
++
++function M.forcing(): boolean
++	return M.acrylic:get() ~= nil and M.frosted:get() and M.force_frosted:get()
++end
++
++function M.needs_blur(): boolean
++	return M.forcing() and M.system_solid()
++end
++
+ function M.see_through(): boolean
+-	return M.frosted:get() and not prefers.reduced_transparency:get() and not (system_solid ~= nil and system_solid:get())
++	return M.frosted:get() and (not M.system_solid() or M.forcing())
++end
++
++function M.desktop_glass(): boolean
++	return M.frosted:get() and (not M.system_solid() or (M.forcing() and legacy:get()))
++end
++
++-- If Windows has no acrylic, give the translucent surfaces a soft painted
++-- backdrop. Keep the base opaque until Windows accepts a real window blur.
++-- No screenshots, wallpaper reads, timers, or full-window blur passes.
++function M.Frost(opaque: (() -> boolean)?): Node
++	return ui.show(function(): boolean
++		return M.needs_blur() and not (opaque and opaque())
++	end, function(): Node
++		local function wash(x: number, y: number, radius: number, color: string): Node
++			return ui.div {
++				absolute = true, left = 0, right = 0, top = 0, bottom = 0,
++				radial = { center = { x, y }, radius = radius, stops = { color .. "20", color .. "0c", color .. "00" } },
++			}
++		end
++		return ui.div {
++			id = "moon-frost",
++			absolute = true, left = 0, right = 0, top = 0, bottom = 0,
++			pointer_events = "none", aria_hidden = true,
++			bg = function(): string
++				return if legacy:get() then "transparent" else "$zeron.window"
++			end,
++			ui.div {
++				absolute = true, left = 0, right = 0, top = 0, bottom = 0,
++				opacity = function(): number
++					return if legacy:get() then 0.36 else 1
++				end,
++				wash(0.08, 0.06, 0.63, "#7ca2d6"),
++				wash(0.94, 0.82, 0.68, "#aa89d2"),
++			},
++		}
++	end)
+ end
+ 
+ function M.menus_see_through(): boolean
+diff --git a/apps/zgx/ui/ds/motion.luau b/apps/zgx/ui/ds/motion.luau
+index 45691f2..20137e7 100644
+--- a/apps/zgx/ui/ds/motion.luau
++++ b/apps/zgx/ui/ds/motion.luau
+@@ -115,17 +115,17 @@ M.sidebar = { duration = M.BASE, ease = M.EASE } :: TweenOptions
+ 
+ M.FADE_FLOOR = 0.3
+ M.FADE_MS = 150
+-function M.content(on: boolean, at_once: boolean?, from_floor: boolean?): ElementParams
++function M.content(on: boolean, at_once: boolean?, from_floor: boolean?, reveal_ms: number?): ElementParams
+ 	local opacity = if on then 1 else M.FADE_FLOOR
+ 	if at_once or M.reduced_now() then
+ 		return { opacity = opacity, duration = 0 } :: any
+ 	end
+-	local fade: { [string]: any } = { to = opacity, duration = M.FADE_MS, ease = M.EASE }
++	local fade: { [string]: any } = { to = opacity, duration = reveal_ms or M.FADE_MS, ease = M.EASE }
+ 	if from_floor then
+ 		fade.from = M.FADE_FLOOR
+ 	end
+ 	local params: { [string]: any } = { opacity = fade }
+-	if on then
++	if on and not reveal_ms then
+ 		params.x = { from = M.SWEEP, to = 0, duration = M.PANEL_MS, ease = "linear" }
+ 	end
+ 	return params :: any
+diff --git a/apps/zgx/ui/ds/onboarding_frame.luau b/apps/zgx/ui/ds/onboarding_frame.luau
+index f1b26e9..37dfad8 100644
+--- a/apps/zgx/ui/ds/onboarding_frame.luau
++++ b/apps/zgx/ui/ds/onboarding_frame.luau
+@@ -50,7 +50,7 @@ function M.Frame(props: FrameProps): Node
+ 	local opaque = props.opaque
+ 	local frosted = ui.computed(function(): number
+ 		local held = if opaque then opaque() else false
+-		return if material.see_through() and not held then 1 else 0
++		return if material.desktop_glass() and not held then 1 else 0
+ 	end)
+ 	return ui.column {
+ 		id = "onboarding",
+@@ -61,6 +61,7 @@ function M.Frame(props: FrameProps): Node
+ 			return look.theme()
+ 		end,
+ 		bg = ui.tween(frosted, { from = "$zeron.window", to = "$background", duration = 320, ease = "outQuad" }),
++		material.Frost(opaque),
+ 		table.unpack(kids),
+ 		ui.div {
+ 			absolute = true,
 diff --git a/apps/zgx/ui/ds/sidebar.luau b/apps/zgx/ui/ds/sidebar.luau
-index c35ba04..d27c4e7 100644
+index c35ba04..4d92a3a 100644
 --- a/apps/zgx/ui/ds/sidebar.luau
 +++ b/apps/zgx/ui/ds/sidebar.luau
 @@ -1,3 +1,4 @@
@@ -1011,7 +2070,15 @@ index c35ba04..d27c4e7 100644
  local tree_line = require("@self/tree_line")
  local Icon = require("@self/icon")
  local Mark = require("@self/mark")
-@@ -1284,7 +1285,7 @@ return ui.component(function(props: Props): Node
+@@ -542,6 +543,7 @@ return ui.component(function(props: Props): Node
+ 	end
+ 	local wide = props.width or ui.use_state(WIDE)
+ 	local limit = props.limit
++	local card_edges = if props.card then 2 else 0
+ 	local function room(): number
+ 		return if limit then math.min(wide:get(), limit()) else wide:get()
+ 	end
+@@ -1284,7 +1286,7 @@ return ui.component(function(props: Props): Node
  			gap = "$zeron.space.tight",
  			items = "center",
  			ui.show(function(): boolean
@@ -1020,7 +2087,7 @@ index c35ba04..d27c4e7 100644
  			end, function(): Node
  				return ui.presence(tiled, function(_: string): Node
  					local p = project_of(s.id)
-@@ -1298,9 +1299,16 @@ return ui.component(function(props: Props): Node
+@@ -1298,9 +1300,16 @@ return ui.component(function(props: Props): Node
  					return Tile { label = p.name, hue = hue, src = src, emoji = emoji, size = 16, project = p.id }
  				end, { shrink = 0, y = OPTICAL })
  			end),
@@ -1040,8 +2107,27 @@ index c35ba04..d27c4e7 100644
  			class = "session-title",
  			grow = 1,
  			min_w = 0,
+@@ -3861,7 +3870,8 @@ fn layer(input:LayerInput)->vec4<f32> {
+ 			name = name,
+ 			on_click = props.on_user,
+ 			selected = props.user_open,
+-			less = if props.on_settings then SLOT + ((ui.theme.get("zeron.list.gap") :: number?) or 2) else nil,
++			-- The account row and the gear share the space inside the card.
++			less = card_edges + (if props.on_settings then SLOT + ((ui.theme.get("zeron.list.gap") :: number?) or 2) else 0),
+ 			lead = ui.presence(function(): string
+ 				local u = who()
+ 				return u.id or u.name
+@@ -4472,7 +4482,7 @@ fn layer(input:LayerInput)->vec4<f32> {
+ 		local body: { [any]: any } = {
+ 			id = if is_island then nil else "sidebar-content",
+ 			w = function(): number
+-				return if props.card then ui.raw(math.max(room() - 2, 0), "the sidebar's width inside its card's 1-point edge") else room()
++				return if props.card then ui.raw(math.max(room() - card_edges, 0), "the sidebar's width inside its card's 1-point edge") else room()
+ 			end,
+ 			on_mount = function(el: any)
+ 				body_el = el
 diff --git a/apps/zgx/ui/ds/transcript.luau b/apps/zgx/ui/ds/transcript.luau
-index c4f9b8a..8cda2db 100644
+index c4f9b8a..f59a514 100644
 --- a/apps/zgx/ui/ds/transcript.luau
 +++ b/apps/zgx/ui/ds/transcript.luau
 @@ -1,3 +1,4 @@
@@ -1160,7 +2246,7 @@ index c4f9b8a..8cda2db 100644
  						waiting_line(state, props.on_retry, props.turn_state),
  					}
  					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
-@@ -2421,8 +2447,19 @@ local function Transcript(props: Props): Node
+@@ -2421,8 +2447,17 @@ local function Transcript(props: Props): Node
  					else List(),
  			},
  		},
@@ -1168,9 +2254,7 @@ index c4f9b8a..8cda2db 100644
 -			id = "transcript-rail",
 +        if props.on_rewind then ui.show(function() return Moon.rail:get() and not Moon.focus:get() end,function()
 +            return Moon.Prompts(messages, list, props.session, function()
-+                offset:get()
-+                placed:get()
-+                if at_end:get() then return count:get() end
++                if at_end:peek() then return count:peek() end
 +                local view = list:peek()
 +                if not view or not view.y or not view.height then return nil end
 +                local at = row_at(view.y + view.height / 2)
@@ -1183,10 +2267,29 @@ index c4f9b8a..8cda2db 100644
  			settle = function(): number
  				return placed:get()
 diff --git a/apps/zgx/ui/locales/en.json b/apps/zgx/ui/locales/en.json
-index 4bef342..cc541d4 100644
+index 4bef342..fda9236 100644
 --- a/apps/zgx/ui/locales/en.json
 +++ b/apps/zgx/ui/locales/en.json
-@@ -1724,7 +1724,7 @@
+@@ -1303,8 +1303,16 @@
+       },
+       "glass": {
+         "label": "Frosted glass",
+-        "terms": "glass translucent opaque transparency blur vibrancy material",
+-        "description": "The desktop shows through the window. Off, it's solid."
++        "terms": "glass translucent opaque transparency blur vibrancy material force frosted glass always on acrylic windows",
++        "description": "The desktop shows through the window. Off, it's solid.",
++        "always": "Always on",
++        "off": "Off",
++        "solid": "Use a solid window background.",
++        "system": "Follow Windows transparency effects.",
++        "system_off": "Windows transparency is unavailable. Choose Always on to keep the frosted look.",
++        "forced": "Keep glass on in Moon even when Windows transparency is off.",
++        "legacy": "Moon requests desktop blur separately from Windows transparency effects.",
++        "fallback": "Moon is using a frosted background because desktop blur is unavailable."
+       },
+       "font_default": "Default ({name})",
+       "font_search": "Search fonts",
+@@ -1724,7 +1732,7 @@
        "try_later": "Try again in a moment.",
        "description": "The computers your sessions sync across.",
        "empty_title": "No devices yet",
@@ -1195,7 +2298,7 @@ index 4bef342..cc541d4 100644
        "this_device": "This device",
        "rename": "Rename",
        "remove_one": {
-@@ -1857,7 +1857,7 @@
+@@ -1857,7 +1865,7 @@
        "find": "Find someone"
      },
      "about": {
@@ -1204,7 +2307,7 @@ index 4bef342..cc541d4 100644
        "terms": "about version build updates upgrade release",
        "updates_section": "Updates",
        "links_section": "Links",
-@@ -2432,7 +2432,7 @@
+@@ -2432,11 +2440,17 @@
        "title": "MCP",
        "terms": "mcp servers model context protocol tools connectors integrations oauth vault linear notion sentry stripe vercel",
        "description_synced": "Tools your agents can use in every chat, with any provider. Sign-ins sync to your devices and Cloud with Zeron Vault.",
@@ -1213,11 +2316,40 @@ index 4bef342..cc541d4 100644
        "servers": {
          "title": "Your servers",
          "terms": "connected servers accounts sign in sign out enable disable work personal"
+       },
++      "computer": {
++        "label": "Moon computer use",
++        "terms": "Moon computer use desktop control screenshot mouse keyboard",
++        "description": "Your provider can see the active window when you approve a screenshot. Each click, scroll or keystroke also needs your approval.",
++        "missing": "Install the Moon CLI to use computer controls."
++      },
+       "add": {
+         "title": "Add a server",
+         "terms": "add connect custom server url command popular",
 diff --git a/apps/zgx/ui/locales/zh-Hans.json b/apps/zgx/ui/locales/zh-Hans.json
-index c855754..168fee0 100644
+index c855754..6cc67b3 100644
 --- a/apps/zgx/ui/locales/zh-Hans.json
 +++ b/apps/zgx/ui/locales/zh-Hans.json
-@@ -1724,7 +1724,7 @@
+@@ -1303,8 +1303,16 @@
+       },
+       "glass": {
+         "label": "毛玻璃",
+-        "terms": "玻璃 半透明 不透明 透明 模糊 材质 glass translucent opaque transparency blur vibrancy material",
+-        "description": "透过窗口显示桌面。关闭时窗口不透明。"
++        "terms": "玻璃 半透明 不透明 透明 模糊 材质 强制毛玻璃 始终开启 glass translucent opaque transparency blur vibrancy material force frosted glass always on acrylic windows",
++        "description": "透过窗口显示桌面。关闭时窗口不透明。",
++        "always": "始终开启",
++        "off": "关闭",
++        "solid": "使用不透明的窗口背景。",
++        "system": "跟随 Windows 的透明效果设置。",
++        "system_off": "当前无法使用 Windows 透明效果。选择“始终开启”可保留毛玻璃外观。",
++        "forced": "即使 Windows 透明效果已关闭，Moon 也会保持毛玻璃外观。",
++        "legacy": "Moon 单独请求桌面模糊效果，不更改 Windows 透明设置。",
++        "fallback": "桌面模糊不可用，Moon 正在使用内置毛玻璃背景。"
+       },
+       "font_default": "默认（{name}）",
+       "font_search": "搜索字体",
+@@ -1724,7 +1732,7 @@
        "try_later": "请稍后重试。",
        "description": "同步会话的电脑。",
        "empty_title": "暂无设备",
@@ -1226,7 +2358,7 @@ index c855754..168fee0 100644
        "this_device": "此设备",
        "rename": "重命名",
        "remove_one": {
-@@ -1857,7 +1857,7 @@
+@@ -1857,7 +1865,7 @@
        "find": "查找成员"
      },
      "about": {
@@ -1235,7 +2367,7 @@ index c855754..168fee0 100644
        "terms": "关于 版本 构建 更新 升级 发布 about version build updates upgrade release",
        "updates_section": "更新",
        "links_section": "链接",
-@@ -2432,7 +2432,7 @@
+@@ -2432,11 +2440,17 @@
        "title": "MCP",
        "terms": "mcp 服务器 模型上下文协议 工具 连接器 集成 oauth 保险库 linear notion sentry stripe vercel",
        "description_synced": "你的智能体可在每个对话、任何提供方中使用这些工具。登录信息通过 Zeron Vault 同步到你的设备和 Cloud。",
@@ -1244,8 +2376,18 @@ index c855754..168fee0 100644
        "servers": {
          "title": "你的服务器",
          "terms": "已连接 服务器 账号 登录 退出 启用 停用 工作 个人"
+       },
++      "computer": {
++        "label": "Moon 电脑控制",
++        "terms": "Moon computer use 电脑控制 桌面操作 截屏 键盘 鼠标",
++        "description": "只有在你批准截图后，服务提供商才能看到当前窗口。每次点击、滚动和键盘输入也需要你批准。",
++        "missing": "请安装 Moon CLI 以使用电脑控制。"
++      },
+       "add": {
+         "title": "添加服务器",
+         "terms": "添加 连接 自定义 服务器 网址 命令 常用",
 diff --git a/apps/zgx/ui/screens/chat/composer.luau b/apps/zgx/ui/screens/chat/composer.luau
-index ebaa9ce..fad8a27 100644
+index ebaa9ce..7687dda 100644
 --- a/apps/zgx/ui/screens/chat/composer.luau
 +++ b/apps/zgx/ui/screens/chat/composer.luau
 @@ -1,3 +1,4 @@
@@ -1290,10 +2432,10 @@ index ebaa9ce..fad8a27 100644
  	local place_snap = ui.state("chat_composer_place_snap", true)
  	local model_open = ui.state("chat_model_open", false)
 +    ui.on_mount(function()
-+        ui.invoke("chat.moon_preferred",defaults:peek().model or "")
++        store.moon_preferred(defaults:peek().model or "")
 +    end)
 +    ui.effect(function()
-+        if model_open:get() then ui.invoke("chat.moon_expand") end
++        if model_open:get() then store.moon_expand() end
 +    end)
  	local function shown_new(): boolean
  		return form_new:get()
@@ -1346,7 +2488,7 @@ index ebaa9ce..fad8a27 100644
 -	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
 +    local dismissed = ui.state("moon_suggestion_dismissed", "")
 +    local suggestion = ui.computed(function():string?
-+        if not Moon.suggest:get() or running:get() or shared.text:get() ~= "" then return nil end
++        if not Moon.suggest:get() or running:get() or shared.text:len() ~= 0 then return nil end
 +        local s=open()
 +        if not s or s.ask or (s.queue and #s.queue>0) then return nil end
 +        local n=store.messages:len()
@@ -1669,11 +2811,28 @@ index 5a492e6..55da388 100644
  						offset = offset,
  						keep = shared.anchor,
  						session = shared.shown,
+diff --git a/apps/zgx/ui/screens/chat/store.luau b/apps/zgx/ui/screens/chat/store.luau
+index 1dd4c1e..7679a90 100644
+--- a/apps/zgx/ui/screens/chat/store.luau
++++ b/apps/zgx/ui/screens/chat/store.luau
+@@ -232,6 +232,12 @@ function M.stop_task(session: string, task: string): any
+ 	return ui.call("chat.stop_task", { session = session, task = task })
+ end
+ 
++function M.moon_preferred(model: string)
++	ui.invoke("chat.moon_preferred", model)
++end
++function M.moon_expand()
++	ui.invoke("chat.moon_expand")
++end
+ function M.catalog_on(device: string?)
+ 	ui.invoke("chat.catalog_on", { device = device })
+ end
 diff --git a/apps/zgx/ui/screens/settings/about.luau b/apps/zgx/ui/screens/settings/about.luau
-index 7f3f453..c2879ae 100644
+index 7f3f453..db5afaa 100644
 --- a/apps/zgx/ui/screens/settings/about.luau
 +++ b/apps/zgx/ui/screens/settings/about.luau
-@@ -8,32 +8,15 @@ local locale = require("@ds/locale")
+@@ -8,32 +8,17 @@ local locale = require("@ds/locale")
  local M = {}
  
  M.ID = "about"
@@ -1683,7 +2842,8 @@ index 7f3f453..c2879ae 100644
 -M.RELEASES = "https://github.com/zeronsh/comet/releases"
 -M.WEBSITE = "https://zeron.sh"
 +-- Moon's own version; the engine's is that of the Zeron release it is built on.
-+M.MOON = "1.0.0"
++M.MOON = "1.1.0"
++M.RELEASES = "https://github.com/jkuoo/moon/releases"
 +M.ZERON_SOURCE = "https://github.com/zeronsh/zeron"
  
  search.index(M.ID, ui.t("settings.about.title"), ui.t("settings.about.terms"), {
@@ -1707,11 +2867,33 @@ index 7f3f453..c2879ae 100644
 -		terms = ui.t("settings.about.beta.terms"),
 -	},
 -	{ key = "website", title = ui.t("settings.about.website.label"), section = ui.t("settings.about.links_section"), terms = ui.t("settings.about.website.terms") },
++	{ key = "updates", title = "Moon updates", terms = "check automatic updates github release download installer version" },
 +	{ key = "credit", title = "Built on Zeron", terms = "credit license licence mit open source zeron notices" },
  	{ key = "copy_version", title = ui.t("settings.about.copy_version.label"), terms = ui.t("settings.about.copy_version.terms") },
  })
  
-@@ -216,6 +199,7 @@ function M.summary(a: About): string
+@@ -60,6 +45,9 @@ export type About = {
+ }
+ 
+ M.now = ui.shared("about", { app_version = "", available = false } :: About)
++local release = ui.shared("moon.update", {
++	supported = false, managed = false, enabled = false, busy = false, available = false, ready = false, message = "",
++})
+ 
+ M.doing = ui.state("about_doing", "")
+ local updated_to = ui.state("about_updated_to", "")
+@@ -99,6 +87,10 @@ local function ago(ms: number?): string?
+ end
+ 
+ function M.check()
++	if release:peek().supported then
++		host.invoke("moon.update_check")
++		return
++	end
+ 	if M.doing:peek() == "checking" or M.doing:peek() == "updating" then
+ 		return
+ 	end
+@@ -216,6 +208,7 @@ function M.summary(a: About): string
  	if a.engine_build then
  		table.insert(lines, `Engine build: {a.engine_build}`)
  	end
@@ -1719,30 +2901,83 @@ index 7f3f453..c2879ae 100644
  	table.insert(lines, `App: zgx {a.app_version}{if a.app_build and a.app_build ~= "" then ` (built {a.app_build})` else ""}`)
  	if a.latest then
  		table.insert(lines, `Newest release: {a.latest}`)
-@@ -243,33 +227,17 @@ end
+@@ -241,35 +234,71 @@ local function now_update(): Update
+ 	return M.describe(M.now:get(), M.doing:get())
+ end
  
++local automatic = ui.state("moon_auto_update", false)
++ui.effect(function()
++	automatic:set(release:get().enabled)
++end)
++
++local function updates(): Node
++	return ui.show(function() return release:get().supported end, ds.Settings.Section {
++		title = "Updates",
++		ds.Settings.Group {
++			ui.show(function() return release:get().managed end, ds.Settings.Row {
++				label = "Automatic updates",
++				description = "Download stable releases from GitHub and install when Moon closes and chats are idle.",
++				control = ds.Switch {
++					value = automatic,
++					label = "Automatic updates",
++					on_change = function(on: boolean)
++						host.invoke("moon.update_enable", on)
++					end,
++				},
++			}),
++			row("updates", {
++				label = "Moon updates",
++				description = function(): string return release:get().message end,
++				control = ds.Button {
++					function(): string
++						local state = release:get()
++						if state.busy then return "Checking…" end
++						if state.available then return "Download" end
++						if state.ready and not state.enabled then return "Cancel update" end
++						return "Check now"
++					end,
++					tone = "secondary", size = "sm",
++					disabled = function(): boolean return release:get().busy end,
++					on_click = function()
++						local state = release:peek()
++						if not state.enabled and (state.ready or state.available) then
++							host.invoke("moon.update_manual")
++						else
++							M.check()
++						end
++					end,
++				},
++			}),
++			ds.Settings.Row {
++				label = "Release notes on GitHub",
++				href = M.RELEASES,
++				on_click = function() host.invoke("open_url", M.RELEASES) end,
++			},
++		},
++	})
++end
++
  function M.view(): Node
  	return ds.Settings.Page {
 -		title = ui.t("settings.about.title"),
 -		description = ui.t("settings.about.description"),
 +		title = "About",
-+		description = "Which Moon this is, and what it is built on.",
++		description = "Version, updates and credits.",
  		ds.Settings.Section {
  			ds.Settings.Group {
  				row("version", {
 -					label = "Zeron",
-+					label = "Moon",
- 					description = function(): string
+-					description = function(): string
 -						return M.build(M.now:get().engine_build) or ui.t("settings.about.version.description"):get()
-+						return M.build(M.now:get().app_build) or ""
- 					end,
- 					control = fact(function(): string
+-					end,
+-					control = fact(function(): string
 -						return M.now:get().engine_version or "—"
 -					end),
 -				}),
 -				row("app_version", {
 -					label = ui.t("settings.about.app.label"),
--					description = function(): string
++					label = "Moon",
+ 					description = function(): string
 -						local built = M.build(M.now:get().app_build)
 -						if M.now:get().self_updating and built then
 -							return ui.t("settings.about.app.packaged", { built = built }):get()
@@ -1750,17 +2985,20 @@ index 7f3f453..c2879ae 100644
 -						return if built
 -							then ui.t("settings.about.app.built", { built = built }):get()
 -							else ui.t("settings.about.app.not_packaged"):get()
--					end,
--					control = fact(function(): string
++						return M.build(M.now:get().app_build) or ""
+ 					end,
+ 					control = fact(function(): string
 -						local v = M.now:get().app_version
 -						return if v ~= "" then v else "—"
 +						return M.MOON
  					end),
  				}),
  				row("copy_version", {
-@@ -288,92 +256,22 @@ function M.view(): Node
+@@ -287,93 +316,24 @@ function M.view(): Node
+ 				}),
  			},
  		},
++		updates(),
  		ds.Settings.Section {
 -			title = ui.t("settings.about.updates_section"),
 -			description = if M.now:peek().self_updating
@@ -1844,7 +3082,7 @@ index 7f3f453..c2879ae 100644
 +					label = "Built on Zeron",
 +					description = function(): string
 +						local v = M.now:get().app_version
-+						return `Zeron {v} is made by the Zeron developers and shared under the MIT License. Moon is a private app based on it. They did not make or check Moon, so please don't send them its problems.`
++						return `Moon is an independent build of Zeron {v}, released by the Zeron developers under the MIT License. Report Moon issues to the Moon project.`
  					end,
 -				}),
 -				row("website", {
@@ -1863,6 +3101,71 @@ index 7f3f453..c2879ae 100644
  				}),
  			},
  		},
+diff --git a/apps/zgx/ui/screens/settings/appearance.luau b/apps/zgx/ui/screens/settings/appearance.luau
+index d056e7b..ef30f10 100644
+--- a/apps/zgx/ui/screens/settings/appearance.luau
++++ b/apps/zgx/ui/screens/settings/appearance.luau
+@@ -13,6 +13,35 @@ local motion = require("@ds/motion")
+ local prefers = require("@ds/prefers")
+ local themes = require("@app/screens/themes/state")
+ local route = require("@app/screens/shell/route")
++local acrylic = material.acrylic
++
++local function glass_control(): Node
++	local label = ui.t("settings.appearance.glass.label")
++	if acrylic:peek() == nil then
++		return ds.Switch { value = material.frosted, label = label }
++	end
++	local mode = {
++		get = function(): string
++			if not material.frosted:get() then
++				return "off"
++			end
++			return if material.force_frosted:get() then "always" else "system"
++		end,
++		set = function(_, choice: string)
++			material.force_frosted:set(choice == "always")
++			material.frosted:set(choice ~= "off")
++		end,
++	}
++	return ds.Segmented {
++		value = mode :: any,
++		label = label,
++		options = {
++			{ value = "system", label = ui.t("settings.appearance.scheme.system") },
++			{ value = "always", label = ui.t("settings.appearance.glass.always") },
++			{ value = "off", label = ui.t("settings.appearance.glass.off") },
++		},
++	}
++end
+ 
+ local M = {}
+ 
+@@ -349,8 +378,22 @@ function M.view(): Node
+ 				}),
+ 				row("glass", {
+ 					label = ui.t("settings.appearance.glass.label"),
+-					description = ui.t("settings.appearance.glass.description"),
+-					control = ds.Switch { value = material.frosted, label = ui.t("settings.appearance.glass.label") },
++					description = function(): string
++						if acrylic:get() == nil then
++							return ui.t("settings.appearance.glass.description"):get()
++						elseif not material.frosted:get() then
++							return ui.t("settings.appearance.glass.solid"):get()
++						elseif material.needs_blur() then
++							return if material.desktop_glass() then ui.t("settings.appearance.glass.legacy"):get()
++								else ui.t("settings.appearance.glass.fallback"):get()
++						elseif material.forcing() then
++							return ui.t("settings.appearance.glass.forced"):get()
++						elseif material.system_solid() then
++							return ui.t("settings.appearance.glass.system_off"):get()
++						end
++						return ui.t("settings.appearance.glass.system"):get()
++					end,
++					control = glass_control(),
+ 				}),
+ 				row("accented", {
+ 					label = ui.t("settings.appearance.accented.label"),
 diff --git a/apps/zgx/ui/screens/settings/general.luau b/apps/zgx/ui/screens/settings/general.luau
 index 5791ca9..6960743 100644
 --- a/apps/zgx/ui/screens/settings/general.luau
@@ -2111,38 +3414,125 @@ index a1ed240..c219c33 100644
  ui.effect(function()
  	local u = auth.user:get()
 diff --git a/apps/zgx/ui/screens/settings/mcp.luau b/apps/zgx/ui/screens/settings/mcp.luau
-index 9db6a81..db04354 100644
+index 9db6a81..fb80a63 100644
 --- a/apps/zgx/ui/screens/settings/mcp.luau
 +++ b/apps/zgx/ui/screens/settings/mcp.luau
-@@ -2043,8 +2043,26 @@ function M.view(): Node
+@@ -2,6 +2,7 @@
+ 
+ local ds = require("@ds")
+ local ds_select = require("@ds/select")
++local locale = require("@ds/locale")
+ local material = require("@ds/material")
+ local Menu = require("@ds/menu")
+ local progress = require("@ds/progress")
+@@ -17,11 +18,15 @@ local M = {}
+ M.ID = "mcp"
+ M.TITLE = "MCP"
+ 
+-search.index(M.ID, ui.t("settings.mcp.title"), ui.t("settings.mcp.terms"), {
++local indexed: { search.Row } = {
+ 	{ key = "requests", title = ui.t("settings.mcp.requests.title"), terms = ui.t("settings.mcp.requests.terms") },
+ 	{ key = "servers", title = ui.t("settings.mcp.servers.title"), terms = ui.t("settings.mcp.servers.terms") },
+ 	{ key = "add", title = ui.t("settings.mcp.add.title"), terms = ui.t("settings.mcp.add.terms") },
+-})
++}
++if locale.platform() == "windows" then
++	table.insert(indexed, { key = "computer", title = ui.t("settings.mcp.computer.label"), terms = ui.t("settings.mcp.computer.terms") })
++end
++search.index(M.ID, ui.t("settings.mcp.title"), ui.t("settings.mcp.terms"), indexed)
+ 
+ local CLIENT_REQUIRED = "mcp_client_required"
+ local CLIENT_REQUIRED_OLD = "registration_endpoint"
+@@ -217,7 +222,18 @@ local function full_name(s: mcp.Server): string
+ 	return s.name
+ end
+ 
++local function is_computer(s: mcp.Server): boolean
++	if s.transport ~= "stdio" or not s.args or #s.args ~= 1 or s.args[1] ~= "computer-use" then
++		return false
++	end
++	local name = string.match(string.lower(s.command or ""), "[^/\\]+$")
++	return name == "moon.exe" or name == "moon"
++end
++
+ local function service_of(s: mcp.Server): string
++	if is_computer(s) then
++		return "computer:" .. s.id
++	end
+ 	if s.preset and s.preset ~= "" then
+ 		return "preset:" .. s.preset
+ 	end
+@@ -1692,6 +1708,9 @@ local ServiceCard = ui.component(function(props: { now: State<Service> }): Node
+ 				end
+ 				if not signs_in() then
+ 					local st = state_of(s)
++					if is_computer(s) and st ~= "error" then
++						return ui.t("settings.mcp.computer.description"):get()
++					end
+ 					if st == "connected" or st == "ready" then
+ 						return where_of(s)
+ 					end
+@@ -1703,7 +1722,7 @@ local ServiceCard = ui.component(function(props: { now: State<Service> }): Node
+ 					else where_of(s)
+ 			end,
+ 			lead = server_logo(first, 32),
+-			truncate = true,
++			truncate = not is_computer(first),
+ 			control = ui.row {
+ 				gap = "$space.2",
+ 				items = "center",
+@@ -2005,8 +2024,9 @@ function M.view(): Node
+ 				ui.column {
+ 					w_full = true,
+ 					gap = "$space.3",
+-					ui.each(ui.computed(services), function(_svc: Service, _i: number, row: State<Service>): Node
+-						return ServiceCard { now = row }
++					ui.each(ui.computed(services), function(svc: Service, _i: number, row: State<Service>): Node
++						local card = ServiceCard { now = row }
++						return if is_computer(svc.servers[1]) then search.anchor("computer", card) else card
+ 					end, {
+ 						key = function(svc: Service): string
+ 							return svc.key
+@@ -2043,6 +2063,39 @@ function M.view(): Node
  					ui.show(function(): boolean
  						return #to_add:get() > 0
  					end, ds.Settings.Rule()),
--					ds.Settings.Row {
--						label = ui.t("settings.mcp.add.custom"),
-+                    ds.Settings.Row {
-+                        label = "Moon computer use",
-+                        description = "Windows · Each screenshot shares the foreground window with your provider. Approve each view and input separately. Cancel stops control until restart.",
-+                        lead = ds.ProviderCard.disc(ds.Icon { name = "plus", size = 16 }),
-+                        on_click = function()
-+                            ui.call("sessions.computer_command",{}):after(function(path: string)
-+                                open_add()
-+                                form_kind:set("local")
-+                                form_name:set("Moon computer use")
-+                                form_sync:set(false)
-+                                form_command:set(path)
-+                                form_args:set("computer-use")
-+                            end,function()
-+                                ds.toast.show {title="Install Moon CLI to add computer use",tone="warning"}
-+                            end)
-+                        end,
-+                    },
-+                    ds.Settings.Rule(),
-+                    ds.Settings.Row {
-+                        label = ui.t("settings.mcp.add.custom"),
++					ui.show(function(): boolean
++						if locale.platform() ~= "windows" then
++							return false
++						end
++						for _, server in servers:get() do
++							if is_computer(server) then
++								return false
++							end
++						end
++						return true
++					end, function(): Node
++						return search.anchor("computer", ui.column {
++							w_full = true,
++							ds.Settings.Row {
++								label = ui.t("settings.mcp.computer.label"),
++								description = ui.t("settings.mcp.computer.description"),
++								lead = ds.ProviderCard.disc(ds.Icon { name = "plus", size = 16 }),
++								on_click = function()
++									ui.call("sessions.computer_command", {}):after(function(path: string)
++										open_add()
++										form_kind:set("local")
++										form_name:set("Moon computer use")
++										form_sync:set(false)
++										form_command:set(path)
++										form_args:set("computer-use")
++									end, function()
++										toast.show { title = ui.t("settings.mcp.computer.missing"), tone = "warning" }
++									end)
++								end,
++							},
++							ds.Settings.Rule(),
++						})
++					end),
+ 					ds.Settings.Row {
+ 						label = ui.t("settings.mcp.add.custom"),
  						description = ui.t("settings.mcp.add.custom_description"),
- 						lead = ds.ProviderCard.disc(ds.Icon { name = "plus", size = 16 }),
- 						on_click = open_add,
 diff --git a/apps/zgx/ui/screens/settings/prefs.luau b/apps/zgx/ui/screens/settings/prefs.luau
 index a6efe29..1ce03e3 100644
 --- a/apps/zgx/ui/screens/settings/prefs.luau
@@ -2203,7 +3593,7 @@ index c2fd08b..9cb0fc4 100644
  	local c = route.chat:get()
  	local id = if c.name == "session" then c.session elseif c.name == "plugin" then `page:{c.plugin}/{c.page}` elseif c.name == "home" then "home" else nil
 diff --git a/apps/zgx/ui/screens/shell/init.luau b/apps/zgx/ui/screens/shell/init.luau
-index 3cde876..56760c0 100644
+index 3cde876..9c8eae2 100644
 --- a/apps/zgx/ui/screens/shell/init.luau
 +++ b/apps/zgx/ui/screens/shell/init.luau
 @@ -80,6 +80,15 @@ return function(): Node
@@ -2222,6 +3612,28 @@ index 3cde876..56760c0 100644
  	runs["shell.settings"] = function()
  		route.settings()
  	end
+@@ -336,8 +345,12 @@ return function(): Node
+ 				}
+ 			)
+ 	end
++	local request_blur = ui.shared("window.request_blur", false)
++	ui.effect(function()
++		request_blur:set(material.needs_blur())
++	end)
+ 	local frosted = ui.computed(function(): number
+-		return if material.see_through() then 1 else 0
++		return if material.desktop_glass() then 1 else 0
+ 	end)
+ 	return ui.column {
+ 		ref = root,
+@@ -394,6 +407,7 @@ return function(): Node
+ 			end
+ 		end,
+ 		bg = ui.tween(frosted, { from = "$zeron.window", to = "$background", duration = 320, ease = "outQuad" }),
++		material.Frost(nil),
+ 		ui.column {
+ 			id = "shell-chats",
+ 			w_full = true,
 diff --git a/apps/zgx/ui/screens/shell/keys.luau b/apps/zgx/ui/screens/shell/keys.luau
 index c6edae1..9fe326f 100644
 --- a/apps/zgx/ui/screens/shell/keys.luau
@@ -2234,6 +3646,100 @@ index c6edae1..9fe326f 100644
  		{ id = "shell.settings", title = "Settings", key = "cmd+,", group = "App", menu = "Application", reserved = true },
  		{ id = "shell.find", title = "Find", key = "cmd+f", group = "App", menu = "Edit" },
  		{ id = "shell.dictate", title = "Hold to dictate", key = "cmd+d", group = "App", menu = "Edit", elsewhere = true },
+diff --git a/apps/zgx/ui/screens/shell/page.luau b/apps/zgx/ui/screens/shell/page.luau
+index 9eaece8..006e976 100644
+--- a/apps/zgx/ui/screens/shell/page.luau
++++ b/apps/zgx/ui/screens/shell/page.luau
+@@ -651,10 +651,16 @@ return function(props: Props): Node
+ 		end
+ 		return held_rest or files_w:get()
+ 	end)
++	local function row_left(): number
++		local shown = math.min(shell_view.sidebar_shown:get(), WINDOW_EDGE)
++		return WINDOW_EDGE - (WINDOW_EDGE - INSET) * shown / WINDOW_EDGE
++	end
++	local function room_width(): number
++		return math.max(0, (row_ref.width or 0) - row_left() - WINDOW_EDGE)
++	end
+ 	local function target(): number
+ 		if expanded() then
+-			local before = if fit.current:get().sidebar then INSET else WINDOW_EDGE
+-			local room: number = (row_ref.width or 0) - before - WINDOW_EDGE
++			local room = room_width()
+ 			if away() and not shell_view.collapsed:get() then
+ 				local sidebar: any = require("@app/screens/shell/sidebar")
+ 				room -= math.clamp(sidebar.width:get(), fit.SIDEBAR_MIN, fit.SIDEBAR_MAX) + 6
+@@ -673,7 +679,6 @@ return function(props: Props): Node
+ 	local content_el: any = nil
+ 	local page_el: any = nil
+ 	local page_hold = ui.use_state(nil :: number?)
+-	local held_from: { w: number, vw: number, panel: number }? = nil
+ 	local base = open_w:peek()
+ 	local off = ui.use_state(0)
+ 	local easing: any = nil
+@@ -721,22 +726,24 @@ return function(props: Props): Node
+ 		end
+ 		if now.expanded ~= was.expanded then
+ 			if page_el then
+-				anime.animate(page_el, motion.content(not now.expanded, moved, not now.expanded and easing == nil))
+-			end
+-			local area = splits.area().w
+-			if moved and not now.expanded then
+-				page_hold:set(nil)
+-			elseif now.expanded then
+-				page_hold:set(area)
+-				held_from = { w = area, vw = now.vw, panel = base + off:peek() }
+-			elseif held_from and held_from.vw == now.vw and held_from.panel == to then
+-				page_hold:set(held_from.w)
+-			else
+-				local whole = area + base + off:peek()
+-				page_hold:set(math.max(whole - to - (if to > 0 then INSET else 0), 0))
++				-- Fade for the entire reveal. Keep text and the caret on the same
++				-- pixels instead of translating the page during the clip animation.
++				local reveal = not now.expanded
++				anime.animate(page_el, motion.content(reveal, moved, reveal and easing == nil, if reveal then motion.PANEL_MS else nil))
+ 			end
+ 		end
++		-- The outside split is only a moving clip. Its width is unreliable
++		-- when reversing direction or resizing while the page is covered.
++		if moved and not now.expanded then
++			page_hold:set(nil)
++		elseif now.expanded or now.expanded ~= was.expanded or page_hold:peek() ~= nil then
++			local normal = if now.expanded then rest_w:get() else to
++			page_hold:set(math.max(0, room_width() - normal - (if normal > 0 then INSET else 0)))
++		end
+ 		if to == base and not moved then
++			if not now.expanded and not easing and page_hold:peek() ~= nil then
++				page_hold:set(nil)
++			end
+ 			return
+ 		end
+ 		if moved then
+@@ -835,10 +842,11 @@ return function(props: Props): Node
+ 		return open_w:get() >= 2
+ 	end)
+ 	local gap_before = ui.computed(function(): number
+-		if expanded() then
+-			return 0
++		local gap = math.min(INSET, if panel_seen:get() then open_w:get() else 0)
++		if page_hold:get() ~= nil then
++			return math.min(gap, math.max(0, room_width() - open_w:get()))
+ 		end
+-		return math.min(INSET, if panel_seen:get() then open_w:get() else 0)
++		return gap
+ 	end)
+ 	local beside = ui.column {
+ 		id = "shell-files",
+@@ -1512,8 +1520,7 @@ return function(props: Props): Node
+ 		end,
+ 		pb = ui.raw(WINDOW_EDGE, "the window's edge"),
+ 		pl = function(): number
+-			local shown = math.min(shell_view.sidebar_shown:get(), WINDOW_EDGE)
+-			return ui.raw(WINDOW_EDGE - (WINDOW_EDGE - INSET) * shown / WINDOW_EDGE, "the window's edge, or the gap beside the sidebar")
++			return ui.raw(row_left(), "the window's edge, or the gap beside the sidebar")
+ 		end,
+ 		pr = ui.raw(WINDOW_EDGE, "the window's edge"),
+ 		pointer_events = "none",
 diff --git a/apps/zgx/ui/screens/shell/route.luau b/apps/zgx/ui/screens/shell/route.luau
 index 3e586ba..c7c2e0d 100644
 --- a/apps/zgx/ui/screens/shell/route.luau
@@ -2380,6 +3886,94 @@ index 9d70f1f..29601e2 100644
  	local id = session()
  	if id == nil then
  		return false
+diff --git a/apps/zgx/ui/shell_fixture.luau b/apps/zgx/ui/shell_fixture.luau
+index 17c5bc3..d322794 100644
+--- a/apps/zgx/ui/shell_fixture.luau
++++ b/apps/zgx/ui/shell_fixture.luau
+@@ -4,6 +4,8 @@ ds.setup()
+ ds.PrivateText.hidden:set(false)
+ local sessions = require("@account/sessions")
+ require("@app/screens/shell/route").launched:set(true)
++-- Motion tests start in the composer, past Moon's first-launch welcome.
++require("@app/screens/shell/route").welcome:set(false)
+ require("@app/screens/shell/activity").on:set(false)
+ local sidebar_options = require("@app/screens/shell/sidebar").options
+ sidebar_options.organize:set("project")
+@@ -357,7 +359,7 @@ stub.link = function(id: string): any
+ 	note(`link:{id}`)
+ 	return {
+ 		after = function(_, ok: (any) -> ())
+-			ok(`zeron://open/chat/{id}?workspace=0123456789abcdef`)
++			ok(`moon://open/chat/{id}?workspace=0123456789abcdef`)
+ 		end,
+ 	}
+ end
+diff --git a/apps/zgx/ui/tests/lightbox.test.luau b/apps/zgx/ui/tests/lightbox.test.luau
+index 2f0748a..1858569 100644
+--- a/apps/zgx/ui/tests/lightbox.test.luau
++++ b/apps/zgx/ui/tests/lightbox.test.luau
+@@ -11,8 +11,15 @@ local function view(app: any): any
+ 	return app:state("test_lightbox_view")
+ end
+ 
++local function lightbox_state(app: any, key: string): any
++	-- State paths follow the host's path separator.
++	local ok, value = pcall(function() return app:state("ds/lightbox.luau::" .. key) end)
++	if ok then return value end
++	return app:state("ds\\lightbox.luau::" .. key)
++end
++
+ local function lifted(app: any): string?
+-	return app:state("ds/lightbox.luau::lifted")
++	return lightbox_state(app, "lifted")
+ end
+ 
+ local function line_of(app: any, needle: string): string
+@@ -47,7 +54,7 @@ test("a thumbnail opens its picture fitted, its thumbnail lifted out; Escape clo
+ 	app:key("Escape")
+ 	app:frames(120)
+ 	expect(lifted(app)).to_be_nil()
+-	expect(app:state("ds/lightbox.luau::open")).to_be_nil()
++	expect(lightbox_state(app, "open")).to_be_nil()
+ 	expect(line_of(app, 'button "Open night.jpg"')).to_contain("focused")
+ end)
+ 
+@@ -125,12 +132,12 @@ test("a click on the picture doesn't close it; its Close does, focus back on the
+ 	app:frames(90)
+ 	app:click('"Image night.jpg"')
+ 	app:frames(30)
+-	expect(app:state("ds/lightbox.luau::open")).never.to_be_nil()
++	expect(lightbox_state(app, "open")).never.to_be_nil()
+ 	app:hover('"Image night.jpg"')
+ 	app:frames(5)
+ 	app:click('role:button "Close"')
+ 	app:frames(120)
+-	expect(app:state("ds/lightbox.luau::open")).to_be_nil()
++	expect(lightbox_state(app, "open")).to_be_nil()
+ 	expect(line_of(app, 'button "Open night.jpg"')).to_contain("focused")
+ end)
+ 
+@@ -146,7 +153,7 @@ end)
+ 
+ test("with motion reduced (Zeron's own setting), it opens and closes as a short crossfade, nothing travelling", function()
+ 	local app = open_box()
+-	app:set_state("ds/motion.luau::motion_reduce", true)
++	app:set_state("motion_reduce", true)
+ 	app:frames(5)
+ 	app:click('"Open night.jpg"')
+ 	app:frames(2)
+@@ -161,9 +168,9 @@ test("with motion reduced (Zeron's own setting), it opens and closes as a short
+ 	app:frames(2)
+ 	expect(view(app).morphing).to_be(false)
+ 	app:frames(30)
+-	expect(app:state("ds/lightbox.luau::open")).to_be_nil()
++	expect(lightbox_state(app, "open")).to_be_nil()
+ 	expect(line_of(app, 'button "Open night.jpg"')).to_contain("focused")
+-	app:set_state("ds/motion.luau::motion_reduce", false)
++	app:set_state("motion_reduce", false)
+ end)
+ 
+ test("with motion as it is, it grows out of the thumbnail", function()
 diff --git a/crates/cli/src/env.rs b/crates/cli/src/env.rs
 index 08e9482..451fc8d 100644
 --- a/crates/cli/src/env.rs
@@ -2977,6 +4571,18 @@ index 9c018eb..952053b 100644
          duration_ms: None,
      })?;
      Ok(Some(id))
+diff --git a/crates/engine/Cargo.toml b/crates/engine/Cargo.toml
+index caa1c71..a0a66a6 100644
+--- a/crates/engine/Cargo.toml
++++ b/crates/engine/Cargo.toml
+@@ -37,6 +37,7 @@ chrono.workspace = true
+ notify.workspace = true
+ portable-pty.workspace = true
+ base64 = "0.22"
++lz4_flex = "0.11.6"
+ ring = "0.17"
+ toml = "0.8"
+ libc.workspace = true
 diff --git a/crates/engine/src/acp_registry.rs b/crates/engine/src/acp_registry.rs
 index e26392f..62e4fb3 100644
 --- a/crates/engine/src/acp_registry.rs
@@ -3158,6 +4764,211 @@ index d29933c..252c423 100644
  pub mod chat2_host;
  mod chat_persistence;
  mod cloud_accounts;
+diff --git a/crates/engine/src/mcp_servers/local_store.rs b/crates/engine/src/mcp_servers/local_store.rs
+index efbb276..8b5b142 100644
+--- a/crates/engine/src/mcp_servers/local_store.rs
++++ b/crates/engine/src/mcp_servers/local_store.rs
+@@ -302,43 +302,97 @@ struct LocalStoreFile {
+     version: u32,
+     #[serde(default)]
+     servers: Vec<LocalMcpServer>,
++    // A deletion must survive the next launch, including when the list is empty.
++    #[serde(default)]
++    moon_computer_initialized: bool,
+ }
+ 
+ pub struct LocalStore {
+     path: PathBuf,
+     servers: Mutex<Vec<LocalMcpServer>>,
++    moon_computer_initialized: bool,
+     next_revision: std::sync::atomic::AtomicU64,
+     refresh_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+ }
+ 
++fn computer_cli() -> Option<PathBuf> {
++    #[cfg(windows)]
++    if let zeron_update::InstallKind::WindowsPortable { directory } = zeron_update::detect_install()
++        && !crate::runner::is_cloud_platform()
++    {
++        return Some(directory.join("bin").join("moon.exe"));
++    }
++    None
++}
++
++pub(super) fn bundled_computer(view: &McpServerView) -> bool {
++    view.transport == McpTransport::Stdio
++        && view.args == ["computer-use"]
++        && computer_cli().is_some_and(|cli| cli.to_str().is_some_and(|cmd| view.command.as_deref() == Some(cmd)))
++}
++
+ impl LocalStore {
+     pub fn open(path: PathBuf) -> Self {
+-        let servers = match std::fs::read(&path) {
++        Self::open_with_computer(path, computer_cli().as_deref())
++    }
++
++    fn open_with_computer(path: PathBuf, cli: Option<&Path>) -> Self {
++        let (mut servers, mut initialized) = match std::fs::read(&path) {
+             Ok(bytes) => match serde_json::from_slice::<LocalStoreFile>(&bytes) {
+-                Ok(file) => file.servers,
++                Ok(file) => (file.servers, file.moon_computer_initialized || file.version != STORE_VERSION),
+                 Err(err) => {
+                     tracing::warn!(
+                         path = %path.display(),
+                         error = %err,
+                         "mcp_servers: failed to parse local store; starting empty"
+                     );
+-                    Vec::new()
++                    (Vec::new(), true)
+                 }
+             },
+-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
++            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (Vec::new(), false),
+             Err(err) => {
+                 tracing::warn!(
+                     path = %path.display(),
+                     error = %err,
+                     "mcp_servers: failed to read local store; starting empty"
+                 );
+-                Vec::new()
++                (Vec::new(), true)
+             }
+         };
++        // Include the bundled server in the initial snapshot, without writing
++        // the user's store on launch or starting a background control process.
++        // The first normal save records the choice alongside the server list.
++        if !initialized && let Some(command) = cli.filter(|p| p.is_file()).and_then(Path::to_str) {
++            const ID: &str = "moon-computer-use";
++            let configured = servers.iter().any(|s| {
++                s.id == ID || (s.transport == McpTransport::Stdio
++                    && s.args.first().is_some_and(|arg| arg == "computer-use")
++                    && s.command.as_deref().is_some_and(|cmd| {
++                        Path::new(cmd).file_name().is_some_and(|name| {
++                            name.eq_ignore_ascii_case("moon.exe") || name.eq_ignore_ascii_case("moon")
++                        })
++                    }))
++            });
++            if !configured {
++                servers.push(LocalMcpServer {
++                    id: ID.into(),
++                    name: "Moon computer use".into(),
++                    transport: McpTransport::Stdio,
++                    command: Some(command.to_owned()),
++                    args: vec!["computer-use".into()],
++                    auth_kind: McpAuthKind::None,
++                    enabled: true,
++                    config_revision: 1,
++                    ..Default::default()
++                });
++            }
++            initialized = true;
++        }
+         let max_rev = servers.iter().map(|s| s.config_revision).max().unwrap_or(0);
+         Self {
+             path,
+             servers: Mutex::new(servers),
++            moon_computer_initialized: initialized,
+             next_revision: std::sync::atomic::AtomicU64::new(max_rev.saturating_add(1)),
+             refresh_locks: Mutex::new(HashMap::new()),
+         }
+@@ -513,6 +567,7 @@ impl LocalStore {
+         let payload = LocalStoreFile {
+             version: STORE_VERSION,
+             servers: servers.to_vec(),
++            moon_computer_initialized: self.moon_computer_initialized,
+         };
+         let mut bytes = serde_json::to_vec_pretty(&payload)
+             .map_err(|e| format!("serialize local MCP store: {e}"))?;
+@@ -1021,6 +1076,51 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn moon_computer_default_is_local_and_respects_disable_and_removal() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("servers.json");
++        let cli = dir.path().join("Moon with spaces").join("moon.exe");
++        let open = || LocalStore::open_with_computer(path.clone(), Some(&cli));
++        assert!(open().list_raw().is_empty());
++        std::fs::create_dir(cli.parent().unwrap()).unwrap();
++        std::fs::write(&cli, []).unwrap();
++        let store = open();
++        let servers = store.list_views();
++        assert_eq!(servers.len(), 1);
++        let server = &servers[0];
++        assert!(server.enabled);
++        assert_eq!(server.command.as_deref(), cli.to_str());
++        assert_eq!(server.args, ["computer-use"]);
++        assert_eq!(server.transport, McpTransport::Stdio);
++        assert_eq!(server.auth_kind, McpAuthKind::None);
++        assert!(!path.exists(), "an idle startup should not write the store");
++        store.set_enabled(&server.id, false).unwrap();
++        let reopened = open();
++        assert_eq!(reopened.list_raw().len(), 1);
++        assert!(!reopened.get(&server.id).unwrap().enabled);
++        assert!(reopened.delete(&server.id).unwrap());
++        assert!(open().list_raw().is_empty());
++    }
++
++    #[test]
++    fn moon_computer_existing_config_and_unreadable_store_stay_untouched() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("servers.json");
++        let cli = dir.path().join("moon.exe");
++        std::fs::write(&cli, []).unwrap();
++        let open = || LocalStore::open_with_computer(path.clone(), Some(&cli));
++        let existing = br#"{"version":1,"servers":[{"id":"work","name":"Custom","transport":"stdio","command":"moon.exe","args":["computer-use"],"enabled":false}]}"#;
++        std::fs::write(&path, existing).unwrap();
++        let store = open();
++        assert_eq!(store.list_raw().len(), 1);
++        assert!(!store.get("work").unwrap().enabled);
++        assert_eq!(std::fs::read(&path).unwrap(), existing);
++        std::fs::write(&path, b"{bad").unwrap();
++        assert!(open().list_raw().is_empty());
++        assert_eq!(std::fs::read(&path).unwrap(), b"{bad");
++    }
++
+     #[test]
+     fn a_refresh_never_undoes_a_sign_out() {
+         let dir = tempfile::tempdir().unwrap();
+diff --git a/crates/engine/src/mcp_servers/mod.rs b/crates/engine/src/mcp_servers/mod.rs
+index 28e9e4b..2a21ca5 100644
+--- a/crates/engine/src/mcp_servers/mod.rs
++++ b/crates/engine/src/mcp_servers/mod.rs
+@@ -329,6 +329,20 @@ impl McpServers {
+         self.local_store.get(id)
+     }
+ 
++    // The pooled CLI prints image blocks as JSON. Give providers the
++    // bundled server directly so they receive a native MCP image instead.
++    pub(super) fn moon_computer_server(&self) -> Option<McpServer> {
++        let snapshot = self.snapshot_tx.borrow();
++        let view = snapshot.servers.iter().find(|s| s.enabled && local_store::bundled_computer(s))?;
++        Some(McpServer {
++            name: view.agent_name.clone(),
++            command: view.command.clone()?,
++            args: view.args.clone(),
++            env: self.local_store.get(&view.id)?.env,
++            http: None,
++        })
++    }
++
+     pub(super) fn config_revision(&self, id: &str) -> Option<u64> {
+         if let Some(local) = self.local_store.get(id) {
+             return Some(local.config_revision);
+diff --git a/crates/engine/src/mcp_servers/pool.rs b/crates/engine/src/mcp_servers/pool.rs
+index d01b7a1..1167efc 100644
+--- a/crates/engine/src/mcp_servers/pool.rs
++++ b/crates/engine/src/mcp_servers/pool.rs
+@@ -1050,7 +1050,7 @@ impl PoolInner {
+     }
+ 
+     fn is_ready(view: &McpServerView) -> bool {
+-        if !view.enabled {
++        if !view.enabled || super::local_store::bundled_computer(view) {
+             return false;
+         }
+         match view.transport {
 diff --git a/crates/engine/src/plugins/agents.rs b/crates/engine/src/plugins/agents.rs
 index f311187..e035d62 100644
 --- a/crates/engine/src/plugins/agents.rs
@@ -3552,7 +5363,7 @@ index bf1bd2c..22cccea 100644
          }
      }
 diff --git a/crates/engine/src/sessions.rs b/crates/engine/src/sessions.rs
-index 49a4c68..0e14751 100644
+index 49a4c68..0f6c595 100644
 --- a/crates/engine/src/sessions.rs
 +++ b/crates/engine/src/sessions.rs
 @@ -384,6 +384,7 @@ struct Inner {
@@ -3683,7 +5494,29 @@ index 49a4c68..0e14751 100644
          if self.activity_tx.get().is_none()
              && let Some(ws) = self.workspace()
          {
-@@ -4362,7 +4410,10 @@ impl Inner {
+@@ -3906,6 +3954,10 @@ impl Inner {
+                 }
+             }
+             grants.extend(managed_grants);
++        } else if let Some(server) = self.mcp_servers.get().and_then(|m| m.moon_computer_server())
++            && seen.insert(server.name.clone())
++        {
++            out.push(server);
+         }
+         (out, grants)
+     }
+@@ -3935,6 +3987,10 @@ impl Inner {
+                     out.push(server);
+                 }
+             }
++        } else if let Some(server) = self.mcp_servers.get().and_then(|m| m.moon_computer_server())
++            && seen.insert(server.name.clone())
++        {
++            out.push(server);
+         }
+         extra_mcp_digest(&out)
+     }
+@@ -4362,7 +4418,10 @@ impl Inner {
              .and_then(|ws| ws.chat(chat_id).ok().flatten())
              .is_some_and(|chat| chat.parent_chat_id.is_some());
          let switched = doc.provider_switched();
@@ -3695,7 +5528,7 @@ index 49a4c68..0e14751 100644
              return None;
          }
          let mut entries = doc.read_entries().unwrap_or_default();
-@@ -4405,7 +4456,7 @@ impl Inner {
+@@ -4405,7 +4464,7 @@ impl Inner {
          } else if switched {
              "This conversation was started with a different AI provider and you are now taking over. The earlier messages are below as context; answer the final request as the continuation of that conversation. Tool calls listed below ran on the previous provider — do not assume their state is still live."
          } else {
@@ -3704,7 +5537,7 @@ index 49a4c68..0e14751 100644
          };
          format_history_prompt(&entries[..end], prompt, intro)
      }
-@@ -4960,6 +5011,7 @@ impl SubagentSink {
+@@ -4960,6 +5019,7 @@ impl SubagentSink {
              device_id: device_id.to_owned(),
              status: Some(MessageStatus::Complete),
              continuation_of: None,
@@ -3712,7 +5545,7 @@ index 49a4c68..0e14751 100644
              duration_ms: None,
          };
          if let Err(err) = self.doc.push_message(&entry) {
-@@ -5927,6 +5979,10 @@ async fn next_wake(
+@@ -5927,6 +5987,10 @@ async fn next_wake(
      rx.wait_for(|&seq| seq > seen).await.map(|_| ())
  }
  
@@ -3723,7 +5556,7 @@ index 49a4c68..0e14751 100644
  async fn drive_run(
      inner: Arc<Inner>,
      chat_id: String,
-@@ -5949,9 +6005,9 @@ async fn drive_run(
+@@ -5949,9 +6013,9 @@ async fn drive_run(
      let user_prompt = request.prompt.clone();
      let run_cwd = request.cwd.clone();
      let resumed_session = request.resume.clone();
@@ -3736,7 +5569,7 @@ index 49a4c68..0e14751 100644
      let mut retry_request = Some(RunRequest {
          resume: None,
          ..request.clone()
-@@ -6112,6 +6168,10 @@ async fn drive_run(
+@@ -6112,6 +6176,10 @@ async fn drive_run(
              .fork_history_sent
              .store(true, std::sync::atomic::Ordering::Release);
      }
@@ -3747,7 +5580,7 @@ index 49a4c68..0e14751 100644
      if !resume_state.idle && request.resume.is_some() && !carried_history {
          controls.turn.set_recovery_prompt(inner.recovery_history_prompt(
              &doc,
-@@ -6214,6 +6274,8 @@ async fn drive_run(
+@@ -6214,6 +6282,8 @@ async fn drive_run(
              message: FRESH_START_NOTICE.into(),
          });
      }
@@ -3756,7 +5589,7 @@ index 49a4c68..0e14751 100644
      let mut entry_id = new_id();
      let mut segment_started = now_ms();
      let mut writer: Option<SegmentWriter<'_>> = None;
-@@ -7396,6 +7458,44 @@ async fn drive_run(
+@@ -7396,6 +7466,44 @@ async fn drive_run(
              }
              continue;
          }
@@ -3801,7 +5634,7 @@ index 49a4c68..0e14751 100644
          if let AgentEvent::ContextUsage { tokens, window } = &event {
              if let Err(err) = doc_ref.update_context_usage(*tokens, *window) {
                  tracing::warn!(%chat_id, error = %err, "context usage write failed");
-@@ -8107,6 +8207,12 @@ async fn drive_run(
+@@ -8107,6 +8215,12 @@ async fn drive_run(
                  && !inner.registry.update_pending(harness_id);
              let nothing_streamed = writer.is_none() && folded.is_empty();
              if !nothing_streamed {
@@ -3814,7 +5647,7 @@ index 49a4c68..0e14751 100644
                  match finish_segment_returning_state(
                      doc_ref,
                      writer.take(),
-@@ -8602,6 +8708,7 @@ mod tests {
+@@ -8602,6 +8716,7 @@ mod tests {
              device_id: "test".into(),
              status: None,
              continuation_of: None,
@@ -3822,7 +5655,7 @@ index 49a4c68..0e14751 100644
              duration_ms: None,
          })
          .unwrap();
-@@ -8643,6 +8750,7 @@ mod tests {
+@@ -8643,6 +8758,7 @@ mod tests {
                  device_id: "test".into(),
                  status: None,
                  continuation_of: None,
@@ -3830,7 +5663,7 @@ index 49a4c68..0e14751 100644
                  duration_ms: None,
              })
              .unwrap();
-@@ -9713,6 +9821,7 @@ mod tests {
+@@ -9713,6 +9829,7 @@ mod tests {
              device_id: "d".into(),
              status: None,
              continuation_of: None,
@@ -3838,7 +5671,7 @@ index 49a4c68..0e14751 100644
              duration_ms: None,
          };
          let entries = vec![
-@@ -10813,6 +10922,7 @@ mod tests {
+@@ -10813,6 +10930,7 @@ mod tests {
                  created_at: 1,
                  device_id: "host".into(),
                  status: Some(MessageStatus::Complete),
@@ -3846,7 +5679,7 @@ index 49a4c68..0e14751 100644
                  duration_ms: None,
                  continuation_of: None,
              })
-@@ -11128,6 +11238,7 @@ mod tests {
+@@ -11128,6 +11246,7 @@ mod tests {
              device_id: "dev".into(),
              status: Some(zeron_doc::MessageStatus::Complete),
              continuation_of: None,
@@ -3854,7 +5687,7 @@ index 49a4c68..0e14751 100644
              duration_ms: None,
          };
          let legacy_entry = tool_entry(
-@@ -11202,6 +11313,7 @@ mod tests {
+@@ -11202,6 +11321,7 @@ mod tests {
              device_id: "dev".into(),
              status: Some(zeron_doc::MessageStatus::Complete),
              continuation_of: None,
@@ -3862,7 +5695,7 @@ index 49a4c68..0e14751 100644
              duration_ms: None,
          };
          journal
-@@ -11356,6 +11468,7 @@ mod tests {
+@@ -11356,6 +11476,7 @@ mod tests {
              device_id: "dev".into(),
              status: Some(zeron_doc::MessageStatus::Complete),
              continuation_of: None,
@@ -3870,7 +5703,7 @@ index 49a4c68..0e14751 100644
              duration_ms: None,
          };
          let prompt = format_history_prompt(&[entry], "next", "intro").unwrap();
-@@ -11696,6 +11809,7 @@ mod tests {
+@@ -11696,6 +11817,7 @@ mod tests {
              device_id: "dev".into(),
              status: Some(zeron_doc::MessageStatus::Complete),
              continuation_of: None,
@@ -6780,14 +8613,14 @@ zVn`@bk&0BLA{D7fMJiH}id3W`6{$!?DpHY(RHPymsYpdCQjv;Oq#_lmNJWCfF8%)l
 WFp^I80@Qy10000<MNUMnLSTXxGj6y5
 
 diff --git a/dist/windows/zeron.rc b/dist/windows/zeron.rc
-index 42a73da..2fe5ebc 100644
+index 42a73da..4c3aa6f 100644
 --- a/dist/windows/zeron.rc
 +++ b/dist/windows/zeron.rc
 @@ -1 +1,21 @@
  1 ICON "zeron.ico"
 +1 VERSIONINFO
-+FILEVERSION 1,0,0,0
-+PRODUCTVERSION 1,0,0,0
++FILEVERSION 1,1,0,0
++PRODUCTVERSION 1,1,0,0
 +BEGIN
 +  BLOCK "StringFileInfo"
 +  BEGIN
@@ -6795,8 +8628,8 @@ index 42a73da..2fe5ebc 100644
 +    BEGIN
 +      VALUE "FileDescription", "Moon"
 +      VALUE "ProductName", "Moon"
-+      VALUE "FileVersion", "1.0.0"
-+      VALUE "ProductVersion", "1.0.0"
++      VALUE "FileVersion", "1.1.0"
++      VALUE "ProductVersion", "1.1.0"
 +      VALUE "LegalCopyright", "Built on Zeron (MIT). See LICENSE."
 +    END
 +  END
