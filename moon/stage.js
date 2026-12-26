@@ -4,7 +4,7 @@
 //   node moon/stage.js <zeron source folder> <output folder> <zeron version>
 //
 // Expects target/release/zeron.exe (the engine) and apps/zgx/target/release/zeron-zgx.exe
-// (the window) in the source folder, and our two programs in this workspace's target/release.
+// (the window) in the source folder, and our own programs in this workspace's target/release.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -76,7 +76,9 @@ for (const [name, exe] of [['engine', engine], ['window', app]]) {
 }
 
 const ours = ['harness-agent.exe', 'llamactl.exe'].map((name) => path.join(__dirname, '../target/release', name));
-for (const exe of ours) {
+const cli = path.join(__dirname, '../target/release/moon.exe');
+if (!run(cli, '--version').startsWith('moon ')) throw new Error('Expected the Moon terminal client');
+for (const exe of [...ours, cli]) {
   if (fs.readFileSync(exe).includes('VCRUNTIME140.dll')) throw new Error(`${exe} needs Microsoft's runtime; it should have it built in`);
 }
 
@@ -104,6 +106,8 @@ function runtimeFolder() {
 const files = path.join(out, 'beta', version);
 fs.mkdirSync(path.join(files, 'engine'), { recursive: true });
 fs.copyFileSync(app, path.join(out, 'zeron.exe'));
+fs.mkdirSync(path.join(out, 'bin'));
+fs.copyFileSync(cli, path.join(out, 'bin/moon.exe'));
 fs.copyFileSync(engine, path.join(files, 'engine/zeron.exe'));
 const crt = runtimeFolder();
 for (const name of runtime) {

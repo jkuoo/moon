@@ -278,6 +278,12 @@ return function(zeron: any, llamactl: any, server: any, sync: any)
 		end
 	end
 
+	-- Unknown and remote setups also have no local server to control.
+	function M.configured(): boolean
+		local now = report:get()
+		return type(now) == "table" and now["local"] == true and now.needed == false
+	end
+
 	function M.needed(): boolean
 		local now = report:get()
 		return type(now) == "table" and now.needed == true

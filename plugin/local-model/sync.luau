@@ -12,7 +12,7 @@ local SETTINGS: { Setting } = {
 	{ id = "name", key = "provider.name", kind = "text", default = "local" },
 	{ id = "base_url", key = "provider.base_url", kind = "text", default = "http://127.0.0.1:8080/v1" },
 	{ id = "api_key", key = "provider.api_key", kind = "text", secret = true, default = "none" },
-	{ id = "model", key = "provider.model", kind = "text", default = "qwen4" },
+	{ id = "model", key = "provider.model", kind = "text", default = "" },
 	{ id = "context_window", key = "provider.context_window", kind = "number", default = 65536 },
 	{ id = "max_output_tokens", key = "provider.max_output_tokens", kind = "number", default = 16384 },
 	{ id = "autostart", key = "server.autostart", kind = "switch", default = true },

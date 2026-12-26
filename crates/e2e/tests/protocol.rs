@@ -28,7 +28,8 @@ fn initialize_reports_protocol_version_and_capabilities() {
     assert_eq!(result["protocolVersion"], 1, "result: {result}");
     let caps = &result["agentCapabilities"];
     assert_eq!(caps["loadSession"], true, "result: {result}");
-    assert_eq!(caps["promptCapabilities"]["image"], true, "result: {result}");
+    // A fresh local profile has no vision projector until one is selected.
+    assert_eq!(caps["promptCapabilities"]["image"], false, "result: {result}");
     let http = &caps["mcpCapabilities"]["http"];
     assert!(http.is_null() || http == false, "mcpCapabilities.http must be false or absent: {result}");
     let auth = &result["authMethods"];

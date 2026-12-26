@@ -66,7 +66,7 @@ It does not ask for `network`, `navigate`, `service`, `notifications` or anythin
 | Provider name | text, `local` | `provider.name` |
 | Base URL | text, `http://127.0.0.1:8080/v1` | `provider.base_url` |
 | API key | text, `none` | `provider.api_key` |
-| Model | text, `qwen4` | `provider.model` |
+| Model | text, empty | `provider.model` |
 | Context window | number, 65536 (4096 to 1048576, step 1024, tokens) | `provider.context_window` |
 | Max output tokens | number, 16384 (256 to 131072, step 256, tokens) | `provider.max_output_tokens` |
 | Start the server automatically | switch, on | `server.autostart` |
@@ -84,9 +84,9 @@ It does not ask for `network`, `navigate`, `service`, `notifications` or anythin
 
 **Setup (new in 1.2.0).** `llamactl setup --json --no-scan` runs when the plugin loads, every 60 seconds while the window shows, and when the page opens. While it says `needed` (the server is on this PC and its program, its model or the image file it is set to load is missing):
 
-- The plugin shows a toast once at load pointing to the Local model page. (A plugin can't open its own page: `zeron.open` reaches home, chats and settings only, and needs `navigate`.)
+- Setup remains available in the Local model sidebar page. Moon skips the startup reminder.
 - The page shows the setup form instead of the server's status, readings and log: a short explanation, the llama.cpp download address as text (opening links needs `links.open`, which the plugin doesn't ask for), and three rows (Server program, Model, Image file (optional)), each with what `llamactl setup --json` found on this PC in a list, a Browse button (`llamactl pick <kind> --json`, the Windows open-file dialog, up to 290 seconds, in a lane of its own) and plain help. Found files are filled in: the configured file if it exists, else the first found. The image file follows the model: when the model changes, an image file filled in by the plugin is replaced by one from the new model's folder (or none); the configured one counts only while the configured model is chosen; one the person chose for this model stays. Browse refuses to open a second dialog, and the dialog closes if the app goes away. Save runs `llamactl setup apply`; what it refuses is shown under the rows. After saving, a note says what was saved with a Start now button.
-- Start and Restart are disabled, the title bar and the card say "Not set up", and the card says where to go.
+- Start and Restart are disabled. The title bar indicator and floating card stay hidden until the local setup check finds the server program, model file and any selected image projector. A configured server can be stopped and still show its controls.
 - Someone already set up sees a "Model files" section with the files in use and Change…, which opens the same form (with Cancel).
 - After a save every setting is compared with the config file again. A setting still at its manifest default whose file value differs shows "In use" (neutral) with the file's value, since setup wrote it; one changed here shows "Differs" as before. The plugin can't write a setting's value, so this is how the settings page shows what setup chose. Defaults are never sent.
 
@@ -101,7 +101,7 @@ It does not ask for `network`, `navigate`, `service`, `notifications` or anythin
 - `llamactl status --json` is asked when the page opens and every 5 seconds while the page is open and Zeron's window is showing. The timer belongs to the page and stops with it. An answer that was asked for before Start, Stop or Restart finished is thrown away and asked for again, since it may describe the server as it was.
 - When llamactl fails and its JSON has a `message`, the page shows that message and nothing else. Only when there is none (a timeout, output that isn't JSON, `llamactl` missing from the PATH) does it show the exit status and whatever llamactl or Zeron printed. A run that hangs past its time limit is titled as that command failing, not as llamactl being missing.
 
-**In the title bar:** a dot and "Model": grey when stopped or unknown, blue and pulsing while loading, green when running. It is a button: a click opens the card, another closes it. Its tooltip (and its name for screen readers) says the state and what a click does, such as "Local model: Running · qwen4. Click to show the card.", or "Local model: llamactl couldn't be run. …" when the status can't be read. Around the button is a status region whose name is the state alone, marked to be announced politely, so a screen reader can say a change of state without the click hint. If the card is on but Zeron's layout has no place to hang it (see `ANCHOR` under "Limits"), both say "The card can't be shown in this Zeron layout", and nothing is read for it.
+**In the title bar:** a dot and "Model": grey when stopped or unknown, blue and pulsing while loading, green when running. It is a button: a click opens the card, another closes it. Its tooltip (and its name for screen readers) says the state and what a click does, such as "Local model: Running · my-model. Click to show the card.", or "Local model: llamactl couldn't be run. …" when the status can't be read. Around the button is a status region whose name is the state alone, marked to be announced politely, so a screen reader can say a change of state without the click hint. If the card is on but Zeron's layout has no place to hang it (see `ANCHOR` under "Limits"), both say "The card can't be shown in this Zeron layout", and nothing is read for it.
 
 **The card** (new in 1.1.0), about 300 wide, over whatever screen is showing:
 

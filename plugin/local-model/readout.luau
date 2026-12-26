@@ -123,7 +123,7 @@ return function(zeron: any, server: any, stats: any)
 				items = "center",
 				words(function(): string
 					local model = server.text("model") or server.text("configured_model") or model_set:get()
-					return if type(model) == "string" and model ~= "" then model else server.word()
+					return if type(model) == "string" and model ~= "" then model else "No local model configured"
 				end, "$text.primary", { grow = 1, min_w = 0, truncate = true }),
 				words(function(): string
 					local seconds = server.number("uptime_secs")

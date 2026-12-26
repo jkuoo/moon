@@ -1,0 +1,79 @@
+{
+  "id": "account-switch",
+  "name": "Account switching",
+  "version": "1.0.0",
+  "description": "Switch to the next saved login for the same provider when its usage limit is reached.",
+  "entry": "init.luau",
+  "permissions": [
+    "usage.read",
+    "accounts.read",
+    "accounts.switch",
+    "sessions.read"
+  ],
+  "settings_description": "When a limit is reached, switch the active login after running chats finish. This changes the provider’s default on this device. Retry interrupted requests yourself.",
+  "settings": [
+    {
+      "id": "claude-code",
+      "kind": "switch",
+      "label": "Claude Code",
+      "section": "Switch at the usage limit",
+      "default": false
+    },
+    {
+      "id": "codex",
+      "kind": "switch",
+      "label": "Codex",
+      "section": "Switch at the usage limit",
+      "default": false
+    },
+    {
+      "id": "cursor",
+      "kind": "switch",
+      "label": "Cursor",
+      "section": "Switch at the usage limit",
+      "default": false
+    },
+    {
+      "id": "devin",
+      "kind": "switch",
+      "label": "Devin",
+      "section": "Switch at the usage limit",
+      "default": false
+    },
+    {
+      "id": "antigravity",
+      "kind": "switch",
+      "label": "Antigravity",
+      "section": "Switch at the usage limit",
+      "default": false
+    },
+    {
+      "id": "grok",
+      "kind": "switch",
+      "label": "Grok",
+      "section": "Switch at the usage limit",
+      "default": false
+    },
+    {
+      "id": "opencode",
+      "kind": "switch",
+      "label": "OpenCode",
+      "section": "Switch at the usage limit",
+      "default": false
+    },
+    {
+      "id": "pi",
+      "kind": "switch",
+      "label": "Pi",
+      "section": "Switch at the usage limit",
+      "default": false
+    },
+    {
+      "id": "muse",
+      "kind": "switch",
+      "label": "Muse Code",
+      "section": "Switch at the usage limit",
+      "default": false
+    }
+  ]
+}

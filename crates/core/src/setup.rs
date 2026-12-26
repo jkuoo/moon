@@ -590,7 +590,12 @@ pub fn plan(cfg: &Config, choice: &Choice) -> Result<Applied> {
     // as they are: they may have been tuned by hand.
     let same = same_file(&model.path, &cfg.server.model_path);
     let (model_name, context_window, max_output_tokens) = if same {
-        (cfg.server.alias.clone(), cfg.provider.context_window, cfg.provider.max_output_tokens)
+        let name = [&cfg.server.alias, &cfg.provider.model]
+            .into_iter()
+            .find(|name| !name.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| model_name(h.text("general.name"), &model.path));
+        (name, cfg.provider.context_window, cfg.provider.max_output_tokens)
     } else {
         let name = model_name(h.text("general.name"), &model.path);
         let window = context_for(model.size, trained);
@@ -1000,12 +1005,13 @@ mod tests {
         // Choosing the model already configured keeps everything tuned for it.
         let mut cfg = Config::default();
         cfg.server.model_path = display(&part(1));
+        cfg.server.alias = "custom-alias".into();
         cfg.server.extra_args.push("--no-mmap".into());
         cfg.provider.context_window = 65536;
         cfg.provider.reasoning_levels = strings(&["minimal", "high"]);
         cfg.provider.minimal_effort = "none".into();
         let again = plan(&cfg, &choice).unwrap();
-        assert_eq!((again.model_name.as_str(), again.context_window, again.max_output_tokens), ("qwen4", 65536, 16384));
+        assert_eq!((again.model_name.as_str(), again.context_window, again.max_output_tokens), ("custom-alias", 65536, 16384));
         assert_eq!(again.extra_args, cfg.server.extra_args);
         assert_eq!(again.reasoning_levels, cfg.provider.reasoning_levels);
         assert_eq!(again.minimal_effort, "none");
@@ -1013,6 +1019,7 @@ mod tests {
         let mut owner = Config::default();
         owner.server.model_path = display(&part(1));
         let same = plan(&owner, &choice).unwrap();
+        assert_eq!(same.model_name, "qwen4-35b-a3b");
         assert_eq!(same.extra_args, Server::default().extra_args);
         assert_eq!(same.reasoning_levels, Provider::default().reasoning_levels);
         assert_eq!(same.minimal_effort, "off");
@@ -1056,6 +1063,16 @@ mod tests {
         assert_eq!(m.arch_number("embedding_length"), Some(2048));
         assert_eq!(i.number("clip.vision.projection_dim"), Some(2048));
         assert_eq!(image_fits(&m, &i), Ok(()));
+    }
+
+    #[test]
+    fn fresh_profile_has_no_preset_model() {
+        let cfg = Config::default();
+        assert!(cfg.provider.model.is_empty());
+        assert!(cfg.server.alias.is_empty());
+        assert!(cfg.server.model_path.is_empty());
+        assert!(cfg.server.mmproj_path.is_empty());
+        assert!(check(&cfg).needed);
     }
 
     #[test]
