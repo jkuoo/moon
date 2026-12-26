@@ -1,13 +1,13 @@
 //! Inline prompt. Keep scrollback intact. History lives only for this process.
 use crate::{Result, V, chat, clean, json, word};
 use crossterm::{
-    cursor::{MoveToColumn, MoveUp},
+    cursor::{Hide, MoveTo, MoveToColumn, MoveUp},
     event::{
         self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode as Key, KeyEventKind,
         KeyModifiers as Mod,
     },
     execute, queue,
-    terminal::{self, Clear, ClearType},
+    terminal::{self, BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate},
 };
 use std::{
     env,
@@ -104,6 +104,10 @@ fn colors() -> bool {
         && env::var_os("NO_COLOR").is_none()
 }
 
+fn moon_size(w: usize, foot: usize) -> usize {
+    foot.saturating_sub(2).min(w.saturating_sub(12) / 2).min(40)
+}
+
 fn screen(w: usize, h: usize, dir: &str, rows: &[V], t: f32) -> Vec<String> {
     let mut lines = vec![String::new(); h];
     if h < 2 {
@@ -116,24 +120,30 @@ fn screen(w: usize, h: usize, dir: &str, rows: &[V], t: f32) -> Vec<String> {
     };
     lines[0] = color(&pair(brand, dir, w), ACCENT);
     let recent = if h >= 16 { rows.len().min(3) } else { 0 };
-    let foot = h.saturating_sub(if recent > 0 { recent + 4 } else { 2 });
+    let combined = w >= 42 && recent > 0;
+    let foot = h.saturating_sub(recent + if combined || recent == 0 { 1 } else { 2 });
+    let keys = if w >= 64 && recent > 0 {
+        "/resume 1    /chats    /model    /usage    /help"
+    } else {
+        "/chats   /model   /help"
+    };
     if recent > 0 {
-        lines[foot] = color("Recent chats", DIM);
+        let heading = if combined {
+            format!("Recent chats{:>pad$}", keys, pad = w - 12)
+        } else {
+            "Recent chats".to_string()
+        };
+        lines[foot] = color(&heading, DIM);
         for (n, c) in rows.iter().take(recent).enumerate() {
             let left = format!("  {}   {}", n + 1, chat::title(c));
             let name = clean(provider(word(&c["config"], "harness")));
             lines[foot + n + 1] = pair(&left, &name, w)
         }
     }
-    if h >= 4 {
-        let keys = if w > 54 && recent > 0 {
-            "/resume 1    /chats    /model    /usage    /help"
-        } else {
-            "/chats   /model   /help"
-        };
-        lines[h - 2] = color(&clip(keys, w), DIM);
+    if h >= 4 && !combined {
+        lines[h - 1] = color(&clip(keys, w), DIM);
     }
-    let size = foot.saturating_sub(3).min(w.saturating_sub(12) / 2).min(16);
+    let size = moon_size(w, foot);
     if size >= 4 {
         let pad = " ".repeat((w - size * 2 - 12) / 2);
         for (n, line) in crate::lunar::render(size, t, colors())
@@ -144,6 +154,56 @@ fn screen(w: usize, h: usize, dir: &str, rows: &[V], t: f32) -> Vec<String> {
         }
     }
     lines
+}
+
+// Keep the hardware cursor hidden on the welcome screen. A stationary caret
+// in the prompt avoids flashing the cursor along the left edge of the art.
+fn with_caret(text: &str, pos: usize) -> String {
+    let mut chars = text.chars();
+    let left: String = chars.by_ref().take(pos).collect();
+    let cursor = chars.next().unwrap_or(' ');
+    format!("{left}\x1b[7m{cursor}\x1b[27m{}", chars.as_str())
+}
+
+#[derive(Default)]
+struct Welcome {
+    size: (u16, u16),
+    lines: Vec<String>,
+}
+
+impl Welcome {
+    // Every animated row has a fixed width including blank dots. Overwrite it
+    // in place, without erasing it first or touching the editor during a tick.
+    fn update(&mut self, size: (u16, u16), x: u16, lines: Vec<String>) -> io::Result<Vec<u8>> {
+        let resized = self.size != size;
+        if !resized && self.lines == lines {
+            return Ok(Vec::new());
+        }
+        let mut frame = Vec::new();
+        queue!(frame, BeginSynchronizedUpdate, Hide)?;
+        if resized {
+            queue!(frame, Clear(ClearType::All))?;
+        }
+        for (i, line) in lines.iter().enumerate() {
+            if !line.is_empty() && (resized || self.lines.get(i) != Some(line)) {
+                let trimmed = line.trim_start_matches(' ');
+                let skip = line.len() - trimmed.len();
+                // Leading spaces inside the moon can change as stars pulse.
+                // Always include them, skipping only the shared outer padding.
+                let prev = self
+                    .lines
+                    .get(i)
+                    .map_or(0, |s| s.len() - s.trim_start_matches(' ').len());
+                let skip = if resized { skip } else { skip.min(prev) };
+                queue!(frame, MoveTo(x + skip as u16, i as u16 + 1))?;
+                frame.extend_from_slice(&line.as_bytes()[skip..]);
+            }
+        }
+        queue!(frame, EndSynchronizedUpdate)?;
+        self.lines = lines;
+        self.size = size;
+        Ok(frame)
+    }
 }
 
 pub fn preview(w: usize, t: f32) {
@@ -211,13 +271,12 @@ pub fn prompt(config: &V, history: &[String], home: Option<&[V]>) -> Result<Opti
     let clock = std::time::Instant::now();
     let animated = splash && env::var_os("MOON_NO_ANIMATION").is_none();
     if splash {
-        execute!(out, terminal::EnterAlternateScreen, Clear(ClearType::All))?;
+        execute!(out, terminal::EnterAlternateScreen, Hide)?;
     } else {
         write!(out, "\r\n\r\n\r\n\r\n")?;
         queue!(out, MoveUp(3))?;
     }
-    let mut previous = Vec::<String>::new();
-    let mut last_size = (0, 0);
+    let mut welcome = Welcome::default();
     let mut buf = Vec::<char>::new();
     let mut pos = 0;
     let mut at = history.len();
@@ -225,6 +284,17 @@ pub fn prompt(config: &V, history: &[String], home: Option<&[V]>) -> Result<Opti
     let mut exit = false;
     loop {
         let (tw, th) = terminal::size().unwrap_or((80, 24));
+        if splash && (tw < 10 || th < 7) {
+            welcome = Welcome::default();
+            if let Event::Key(k) = event::read()?
+                && k.modifiers.contains(Mod::CONTROL)
+                && matches!(k.code, Key::Char('c' | 'd'))
+            {
+                exit = true;
+                break;
+            }
+            continue;
+        }
         let w = if splash {
             tw.saturating_sub(4).clamp(6, 120) as usize
         } else {
@@ -232,31 +302,6 @@ pub fn prompt(config: &V, history: &[String], home: Option<&[V]>) -> Result<Opti
         };
         let x = tw.saturating_sub(w as u16) / 2;
         let y = th.saturating_sub(5);
-        if splash {
-            if last_size != (tw, th) {
-                previous.clear();
-                last_size = (tw, th);
-                queue!(out, Clear(ClearType::All))?;
-            }
-            let t = if animated {
-                clock.elapsed().as_secs_f32()
-            } else {
-                0.0
-            };
-            let lines = screen(w, y.saturating_sub(1) as usize, &dir, home.unwrap(), t);
-            for (n, line) in lines.iter().enumerate() {
-                if previous.get(n) != Some(line) {
-                    queue!(
-                        out,
-                        crossterm::cursor::MoveTo(x, n as u16 + 1),
-                        Clear(ClearType::UntilNewLine)
-                    )?;
-                    write!(out, "{line}")?;
-                }
-            }
-            previous = lines;
-        }
-
         let rule = color(&"─".repeat(w), DIM);
         let mut start = pos;
         let mut col = 0;
@@ -268,8 +313,8 @@ pub fn prompt(config: &V, history: &[String], home: Option<&[V]>) -> Result<Opti
             start -= 1;
             col += n
         }
-        let rendered = if buf.is_empty() {
-            color(&clip("Ask Moon anything…", w - 2), DIM)
+        let mut rendered = if buf.is_empty() {
+            clip("Ask Moon anything…", w - 2)
         } else {
             let value: String = buf[start..]
                 .iter()
@@ -278,25 +323,33 @@ pub fn prompt(config: &V, history: &[String], home: Option<&[V]>) -> Result<Opti
                 .collect();
             clip(&value, w - 2)
         };
+        let padding = (w - 2).saturating_sub(rendered.width());
         if splash {
-            for (offset, s) in [
+            rendered.push_str(&" ".repeat(padding));
+            rendered = with_caret(&rendered, pos - start);
+        }
+        if buf.is_empty() {
+            rendered = color(&rendered, DIM);
+        }
+        if splash {
+            let t = if animated {
+                clock.elapsed().as_secs_f32()
+            } else {
+                0.0
+            };
+            let mut lines = screen(w, (y - 1) as usize, &dir, home.unwrap(), t);
+            lines.extend([
                 rule.clone(),
                 format!("{} {rendered}", color("›", ACCENT)),
                 rule,
                 color(&status(config, w), DIM),
-            ]
-            .iter()
-            .enumerate()
-            {
-                queue!(
-                    out,
-                    crossterm::cursor::MoveTo(x, y + offset as u16),
-                    Clear(ClearType::UntilNewLine)
-                )?;
-                write!(out, "{s}")?;
+            ]);
+            let frame = welcome.update((tw, th), x, lines)?;
+            if !frame.is_empty() {
+                out.write_all(&frame)?;
+                out.flush()?;
             }
-            execute!(out, crossterm::cursor::MoveTo(x + col as u16 + 2, y + 1))?;
-            if animated && !event::poll(std::time::Duration::from_millis(100))? {
+            if animated && !event::poll(std::time::Duration::from_millis(66))? {
                 continue;
             }
         } else {
@@ -402,5 +455,75 @@ mod tests {
             assert_eq!(s.width(), width);
             assert!(s.ends_with(&clip("Claude Code", width / 2)));
         }
+    }
+
+    #[test]
+    fn larger_moon_fits_with_and_without_recent_chats() {
+        let chats = vec![json!({"title":"Sample"}); 3];
+        for (w, h) in [(24, 7), (38, 18), (42, 18), (64, 18), (86, 24), (120, 55)] {
+            for count in 0..=3 {
+                let lines = screen(w, h, "demo", &chats[..count], 0.);
+                assert_eq!(lines.len(), h);
+                let art = lines
+                    .iter()
+                    .filter(|l| l.chars().any(|c| ('\u{2800}'..='\u{28ff}').contains(&c)))
+                    .count();
+                assert!(art >= 4);
+                assert!(art * 2 + 12 <= w);
+                if (w, h) == (86, 24) {
+                    assert!(art >= 18);
+                }
+                if h > 40 {
+                    assert_eq!(art, 40);
+                }
+                for line in lines {
+                    let mut escaped = false;
+                    let text: String = line
+                        .chars()
+                        .filter(|&c| {
+                            if escaped {
+                                escaped = c != 'm';
+                                false
+                            } else {
+                                escaped = c == '\x1b';
+                                !escaped
+                            }
+                        })
+                        .collect();
+                    assert!(text.width() <= w);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn animation_only_overwrites_changed_rows_with_cursor_hidden() {
+        let mut home = Welcome::default();
+        let draw = |art: &str| vec!["Moon".into(), art.into(), "Editor".into()];
+        let first = home.update((80, 24), 2, draw("    *")).unwrap();
+        assert!(!first.is_empty());
+        assert!(home.update((80, 24), 2, draw("    *")).unwrap().is_empty());
+        let delta = String::from_utf8(home.update((80, 24), 2, draw("     ")).unwrap()).unwrap();
+        assert!(delta.starts_with("\x1b[?2026h\x1b[?25l"));
+        assert!(delta.ends_with(" \x1b[?2026l"));
+        for unwanted in [
+            "\x1b[?25h",
+            "\x1b[2J",
+            "\x1b[K",
+            "Editor",
+            "Moon",
+            "\r",
+            "\n",
+        ] {
+            assert!(!delta.contains(unwanted));
+        }
+        let resize = String::from_utf8(home.update((70, 22), 2, draw("     ")).unwrap()).unwrap();
+        assert!(resize.contains("Editor"));
+    }
+
+    #[test]
+    fn drawn_caret_preserves_prompt_text() {
+        assert_eq!(with_caret("試x  ", 1), "試\x1b[7mx\x1b[27m  ");
+        assert_eq!(with_caret("abc ", 3), "abc\x1b[7m \x1b[27m");
     }
 }
