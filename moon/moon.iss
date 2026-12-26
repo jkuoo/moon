@@ -22,6 +22,7 @@ AppPublisher=Moon (private build, based on Zeron)
 VersionInfoVersion={#AppVersion}
 VersionInfoDescription=Moon Setup
 PrivilegesRequired=lowest
+ChangesEnvironment=yes
 DefaultDirName={autopf}\Moon
 DisableProgramGroupPage=yes
 DisableDirPage=auto
@@ -43,6 +44,7 @@ CloseApplications=no
 RedirectionGuard=no
 
 [Tasks]
+Name: "addtopath"; Description: "Make the moon command available in new terminals"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [InstallDelete]
@@ -71,6 +73,48 @@ Type: files; Name: "{app}\zeron-version"
 Type: filesandordirs; Name: "{app}\beta"
 
 [Code]
+// Track ownership so uninstall leaves pre-existing PATH entries alone.
+procedure UpdateCliPath(Installing: Boolean);
+var
+  BinDir, UserPath, Mark, Wrapped: String;
+  Start: Integer;
+begin
+  BinDir := ExpandConstant('{app}\bin');
+  Mark := 'Software\Moon\Terminal';
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', UserPath) then
+  begin
+    if RegValueExists(HKCU, 'Environment', 'Path') then exit;
+    UserPath := '';
+  end;
+  Wrapped := ';' + UserPath + ';';
+  Start := Pos(';' + LowerCase(BinDir) + ';', LowerCase(Wrapped));
+  if Installing then
+  begin
+    if (Start <> 0) or not WizardIsTaskSelected('addtopath') then exit;
+    if (UserPath <> '') and (Copy(UserPath, Length(UserPath), 1) <> ';') then
+      UserPath := UserPath + ';';
+    if RegWriteExpandStringValue(HKCU, 'Environment', 'Path', UserPath + BinDir) then
+      RegWriteStringValue(HKCU, Mark, 'PathAdded', BinDir);
+  end
+  else
+  begin
+    if not RegQueryStringValue(HKCU, Mark, 'PathAdded', BinDir) then exit;
+    if CompareText(BinDir, ExpandConstant('{app}\bin')) <> 0 then exit;
+    if Start > 0 then
+    begin
+      Delete(Wrapped, Start + 1, Length(BinDir) + 1);
+      UserPath := Copy(Wrapped, 2, Length(Wrapped) - 2);
+      RegWriteExpandStringValue(HKCU, 'Environment', 'Path', UserPath);
+    end;
+    RegDeleteValue(HKCU, Mark, 'PathAdded');
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then UpdateCliPath(True);
+end;
+
 // Ends the programs that run from Moon's own folder, and no others (a Zeron has the same exe name).
 procedure StopMoon;
 var
@@ -96,5 +140,8 @@ end;
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 begin
   if Step = usUninstall then
+  begin
+    UpdateCliPath(False);
     StopMoon;
+  end;
 end;

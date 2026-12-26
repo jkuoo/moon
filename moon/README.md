@@ -1,5 +1,30 @@
 # Moon
 
+## Moon in the terminal
+
+Open a terminal in your project and type `moon`. The Windows installer offers to add Moon’s `bin` folder to your user PATH. Reopen the terminal after installation. For a portable build, run `bin\moon.exe` directly or add its directory to PATH.
+
+![Animated terminal, shown with sample chats](art/Moon-CLI-preview.gif)
+
+The moon animates while the welcome screen is idle. The first message or command returns to normal terminal scrollback. Run `moon --preview 72` for a single sample frame without connecting to the engine. Set `MOON_NO_ANIMATION=1` for a still moon, `NO_COLOR=1` to disable colors or `MOON_PLAIN=1` for simple line input.
+
+| Command | What it does |
+| --- | --- |
+| `moon` | Show recent conversations and start composing in the current folder. A new chat is created on the first send. |
+| `moon chats [filter]` | List chats, including archived ones, and filter by project, title or ID. |
+| `moon resume` | Choose an existing chat. Pass a unique ID prefix or exact title to open it directly. |
+| `moon providers`, `moon models [provider]` | Inspect enabled providers, active login status and available model IDs. |
+| `moon "prompt"`, `moon --model provider/model "prompt"` | Send one message and follow the response. |
+| `moon settings`, `moon usage` | Show saved composer preferences or local usage totals. |
+| `moon import claude`, `moon import codex`, `moon import devin` | Pick one local chat. Append search terms to narrow the list. |
+| `moon import file "path"` | Open a copy of a transcript in a fresh workspace. |
+
+Inside a chat, use `/help` for all commands. Up and Down browse input from the current process. Use `/history 50` for older messages, `/watch` for an active reply, `/queue message` to hold a follow-up and `/stop` to request an interruption. Ctrl+C while following a reply detaches the terminal and lets the engine continue. `/answer LABEL` asks for confirmation before responding to a single-choice question. Answer complex forms in the IDE. Export text with `/export file.json` or `/export file.md` to a new file.
+
+The CLI connects to the local desktop engine and starts it if necessary. The same saved chats, active provider accounts and token totals are available to both clients. New chats read the IDE’s saved model, effort, options, plan and access preferences. Resumed chats keep their original workspace and configuration. Changes made with `/model`, `/effort`, `/option`, `/plan` and `/access` apply to the current chat. The CLI refreshes its chat settings at prompt boundaries and before sending. Global defaults, account management, UI preferences and plugin configuration stay in the desktop app. Terminal input history is in memory only.
+
+Use `cargo build --release --locked -p moon` to build just the terminal client. The development binary expects Moon to be installed in its default Windows location or already running.
+
 ## Chat controls in the preview
 
 - **Settings → Account switching** has an opt-in switch for each supported provider. When Moon sees an exhausted allowance or a blocked turn it asks the provider to activate another saved login once idle. The login changes for the provider on this device. Moon skips known exhausted, signed-out and unswitchable accounts. Keep requests on the same provider. Check the active account and retry a stopped turn manually to avoid running tools twice.
@@ -49,7 +74,7 @@ Moon is our own build of [Zeron](https://github.com/zeronsh/zeron) (MIT) with ou
 
 1. Get a copy of Zeron's source at the wanted tag, outside this folder, and put an empty file named `.moon-source` in it.
 2. `cargo build --release` in this workspace.
-3. `node moon/prepare.js <source>` applies `moon.patch`, copies `moon_rewind.rs`, `moon_transfer.rs`, `moon_usage.rs`, `usage.luau`, `import.luau` and the two Moon plugins into place, then runs `rename.js`.
+3. `node moon/prepare.js <source>` applies `moon.patch`, copies `moon_rewind.rs`, `moon_transfer.rs`, `moon_history.rs`, `moon_usage.rs`, `usage.luau`, `import.luau` and the two Moon plugins into place, then runs `rename.js`.
 4. `moon/build.sh <source> <output folder>` from Git Bash. The output folder must not exist yet.
 5. `<output folder>\zeron.exe --verify-package` must exit 0.
 
