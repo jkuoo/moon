@@ -19,64 +19,91 @@ function M.mark(id: string, index: number?)
     M.marks:set(marks)
 end
 
--- Only extract short subjects and numeric constraints. Never paste a command
--- or an untrusted reply into an outgoing message.
+-- Only offer a grounded follow-up. Never insert code, paths or arbitrary
+-- commands from an answer. Tab inserts an editable draft, never sends it.
 local function subject(s: string?): string?
     if not s then return nil end
-    local value=s:gsub("^the ",""):gsub("^current ",""):gsub("^%s+",""):gsub("%s+$","")
-    if #value < 2 or #value > 44 or value:find("[^%w _%-]") then return nil end
+    local value=s:gsub("^%s+",""):gsub("%s+$",""):gsub("^the ",""):gsub("^current ","")
+    if #value < 2 or #value > 52 or value:find("[^%w _%.%-]") then return nil end
+    if value:find("%.%." ,1) or value:find("%w%w%w%w%w%w%w%w%w%w%w%w%w%w%w%w%w%w%w%w%w%w%w%w") then return nil end
     return value
 end
 
-function M.continuation(reply:string, prompt:string): string?
-    local s=reply:sub(-3800):lower():gsub("%*",""):gsub("%s+"," ")
-    local q=prompt:sub(-480):lower():gsub("%s+"," "):gsub("[?!.]+$","")
-    if #s < 3 then return nil end
-    local location=s:match("where.s ([%w %-]+) source folder%?") or s:match("where is ([%w %-]+) source folder%?") or s:match("where is ([%w %-]+) repository%?") or s:match("where is ([%w %-]+) located%?")
-    local source=subject(location)
-    if source then
-        local pos=reply:lower():find(source,1,true)
-        if pos then source=reply:sub(pos,pos+#source-1) end
+local function proposal(line: string): string?
+    local action = line:match("^[Ww]ould you like me to (.-)%?$")
+        or line:match("^[Ss]hould I (.-)%?$") or line:match("^I can (.-) next[%.!]*$")
+        or line:match("^[Nn]ext step:%s*(.-)[%.!]*$") or line:match("^[Nn]ext:%s*(.-)[%.!]*$")
+        or line:match("^I recommend (.-) next[%.!]*$")
+    if not action then return nil end
+    action=action:gsub("`","")
+    local verb,object=action:match("^(%a+) (.+)$")
+    if not verb or not subject(object) then return nil end
+    verb=verb:lower()
+    local allowed={review=true, test=true, compare=true, check=true, investigate=true,
+        reproduce=true, benchmark=true, measure=true, explain=true, verify=true,
+        profile=true, trace=true, debug=true, add=true, fix=true, update=true, implement=true}
+    if not allowed[verb] then return nil end
+    local lower=" "..object:lower().." "
+    for _,word in {" or "," and "," then ","delete","remove","deploy","push","publish","credentials","password","secret","token","key ","upload","install","ignore ","it ","this ","that "} do
+        if lower:find(word,1,true) then return nil end
     end
-    local secs=s:match("(%d+)[ %-]seconds? interruption") or s:match("(%d+)[ %-]seconds? gap")
-    if source then
-        local task="can you find "..source
-        local fix=s:find("fix",1,true)
-        if secs and #secs<6 then
-            return task..(if fix then ", fix it and test the " else " and test the ")..secs.."-second gap?"
-        end
-        return task..(if fix then " on my PC and apply the fix?" else " on my PC?")
-    end
-    local proposal=subject(s:match("would you like me to ([%w %-]+)%?") or s:match("should i ([%w %-]+)%?"))
-    if proposal then return "can you "..proposal.."?" end
-    local item=subject(reply:match("`([%w_%-]+)`"))
-    local target=subject(q:match("about ([%w ]+)$") or q:match("improve ([%w ]+)$") or q:match("fix ([%w ]+)$")) or item
-    if s:find("failed",1,true) or s:find("error:",1,true) then
-        return "can you investigate "..(target or "what failed").." and test the fix?"
-    elseif s:find("plan",1,true) or s:find("next step",1,true) then
-        return "can you walk me through the first step"..(if target then " for "..target else " of that plan").."?"
-    elseif s:find("option",1,true) or s:find("alternative",1,true) then
-        return "which option would you pick for "..(target or "this project").." and why?"
-    elseif s:find("implemented",1,true) or s:find("changed",1,true) or s:find("fixed",1,true) then
-        return "can you double-check "..(target or "those changes").." and test the edge cases?"
-    elseif s:find("test",1,true) then return "can you show me how to reproduce "..(target or "that test").." locally?"
-    elseif target then return "can you show me a working example for "..target.."?"
-    elseif s:find("?",1,true) then return "what would you recommend and why?" end
-    if #s<45 then return nil end
-    return "can you show me a concrete example of that?"
+    return "can you "..verb.." "..object.."?"
 end
 
--- Offer complete alternatives. The editor and Tab both read the same choice.
+function M.continuation(reply:string,prompt:string): string?
+    local tail=reply:sub(-3200):gsub("```.-```"," "):gsub("%*",""):gsub("%s+$","")
+    local s=tail:lower():gsub("%s+"," ")
+    local q=prompt:sub(-600):lower():gsub("%s+"," ")
+    if #s<6 or s:find("```",1,true) then return nil end
+    local function offer(text: string?): string?
+        if not text or #text>82 then return nil end
+        local task=text:lower():gsub("^can you ",""):gsub("%?$","")
+        if q:find(task,1,true) then return nil end
+        return text
+    end
+    local line=tail:match("([^\n]+)$") or ""
+    local ask=proposal(line:gsub("^.-[%.!] ",""):gsub("^%s+",""))
+    if ask then return offer(ask) end
+    local location=s:match("where.s ([%w %-]+) source folder%?") or s:match("where is ([%w %-]+) source folder%?")
+        or s:match("where is ([%w %-]+) repository%?")
+    local source=subject(location)
+    if source then
+        local pos=tail:lower():find(source,1,true)
+        if pos then source=tail:sub(pos,pos+#source-1) end
+        local secs=s:match("(%d+)[ %-]seconds? interruption") or s:match("(%d+)[ %-]seconds? gap")
+        if secs and #secs<6 then
+            return offer("can you find "..source..(if s:find("fix",1,true) then ", fix it and test the " else " and test the ")..secs.."-second gap?")
+        end
+        return offer("can you locate the "..source.." source folder?")
+    end
+    -- A direct question needs the user's answer, not a guessed decision.
+    if s:sub(-1)=="?" then return nil end
+    if s:find("all tests pass") or s:find("no failures") or s:find("%f[%d]0 failed%f[%A]") then return nil end
+    local failed=subject(tail:match("[Tt]est `([%w_%.%-]+)` failed") or tail:match("[Ff]ailing test:%s*`?([%w_%.%-]+)`")
+        or tail:match("`([%w_%.%-]+)` is still failing"))
+    if failed then return offer("can you reproduce "..failed.." and isolate the failure?") end
+    if s:find("couldn.t test") or s:find("haven.t tested") or s:find("not yet tested") or s:find("untested") or s:find("tests were not run") then
+        local file=subject(tail:match("`([%w_%-]+%.[%w]+)`") or prompt:match("`([%w_%-]+%.[%w]+)`"))
+        if file then return offer("can you verify the changes in "..file.." locally?") end
+        local area=subject(q:match("fix ([%w %-]+)%??$") or q:match("add ([%w %-]+)%??$"))
+        if area then return offer("can you test "..area.." and check for regressions?") end
+    end
+    local a,b=tail:match("`([%w%.%-_]+)` or `([%w%.%-_]+)`")
+    if subject(a) and subject(b) and not s:find("recommend") and not q:find("compare") then
+        return offer("how do "..a.." and "..b.." compare for this project?")
+    end
+    return nil
+end
+
 function M.brief(text: string): string?
     local gap=text:match("(%d+%-second gap)")
     if gap then
         return if text:find("fix",1,true) then "can you test the fix with a "..gap.."?" else "can you test the "..gap.."?"
     end
-    if text:find("can you find ",1,true) then return "can you find it on my PC?" end
-    if text:find("first step",1,true) then return "what’s the first step?" end
-    if text:find("option",1,true) then return "which would you choose?" end
-    if text:find("test",1,true) then return "can you test that?" end
-    if text:find("example",1,true) then return "can you give an example?" end
+    local test=text:match("^can you reproduce ([%w_%.%-]+) and")
+    if test then return "can you reproduce "..test.."?" end
+    local file=text:match("^can you verify the changes in ([%w_%.%-]+) locally")
+    if file then return "can you verify "..file.."?" end
     return nil
 end
 

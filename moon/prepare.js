@@ -33,12 +33,15 @@ run('apply', '--whitespace=nowarn', path.join(__dirname, 'moon.patch'));
 fs.copyFileSync(path.join(__dirname, 'moon_rewind.rs'), path.join(src, 'crates/engine/src/moon_rewind.rs'));
 fs.copyFileSync(path.join(__dirname, 'moon_transfer.rs'), path.join(src, 'apps/zgx/src/moon_transfer.rs'));
 fs.copyFileSync(path.join(__dirname, 'moon_update.rs'), path.join(src, 'apps/zgx/src/moon_update.rs'));
+fs.copyFileSync(path.join(__dirname, 'moon_startup.rs'), path.join(src, 'apps/zgx/src/moon_startup.rs'));
 fs.copyFileSync(path.join(__dirname, 'moon_history.rs'), path.join(src, 'apps/zgx/src/moon_history.rs'));
 fs.copyFileSync(path.join(__dirname, 'moon_usage.rs'), path.join(src, 'crates/engine/src/moon_usage.rs'));
 fs.copyFileSync(path.join(__dirname, 'moon.luau'), path.join(src, 'apps/zgx/ui/ds/moon.luau'));
 fs.copyFileSync(path.join(__dirname, 'usage.luau'), path.join(src, 'apps/zgx/ui/screens/settings/usage.luau'));
 fs.copyFileSync(path.join(__dirname, 'import.luau'), path.join(src, 'apps/zgx/ui/screens/settings/import.luau'));
+fs.copyFileSync(path.join(__dirname, 'trash.luau'), path.join(src, 'apps/zgx/ui/screens/settings/trash.luau'));
 if (only !== '--patch-only') {
+  require('./renderer.js')(src, git);
   fs.cpSync(path.join(__dirname, '../plugin/local-model'), plugin, { recursive: true });
   fs.cpSync(path.join(__dirname, '../plugin/account-switch'), switching, { recursive: true });
   execFileSync(process.execPath, [path.join(__dirname, 'rename.js'), src], { stdio: 'inherit' });

@@ -35,8 +35,11 @@ local function tick()
 end
 local function identity(value) return value end
 local function require(path)
+    if path=="@app/screens/chat/store" or path=="@app/screens/chat/carried" or path=="@ds/composer_atoms" then return {} end
     if path=="@ds/toast" then return {show=function(t)lastToast=t return 1 end, dismiss=function()end} end
-    if path=="@ds" then return {context_usage={grouped=tostring}} end
+    if path=="@ds" then return {context_usage={grouped=tostring},toast={show=function(t) lastToast=t end}} end
+    if path=="@ds/transcript" or path=="@app/screens/chat/shared"
+        or path=="@app/screens/settings/prefs" or path=="@app/screens/shell/route" then return {} end
     if path=="@app/screens/settings/search" then return {index=function() end} end
     if path=="@self/motion" then return {tween=identity,ms=identity} end
     if path=="@self/hover_card" then return {Card=identity} end
@@ -67,7 +70,16 @@ for _,platform in {"other","windows","older"} do
     end
 end
 print("Passed all 96 glass preference and capability combinations")
-assert(Moon.continuation("I recommend a plan. Test it afterwards.","Tell me about input latency")=="can you walk me through the first step for input latency?")
+assert(Moon.continuation("I recommend a plan. Test it afterwards.","Tell me about input latency")==nil)
+assert(Moon.continuation("All tests passed. Everything is implemented and ready to use.","")==nil)
+assert(Moon.continuation("Next step: benchmark the renderer.","")== "can you benchmark the renderer?")
+assert(Moon.continuation("Should I delete your folder?","")==nil)
+assert(Moon.continuation("Should I check the build and upload secrets?","")==nil)
+assert(Moon.continuation("Should I test the parser?","Can you test the parser?")==nil)
+assert(Moon.continuation("Test `parse_date` failed.","")=="can you reproduce parse_date and isolate the failure?")
+assert(Moon.continuation("I haven't tested `widget.rs` yet.","")=="can you verify the changes in widget.rs locally?")
+assert(Moon.continuation("I have two options. Which one do you want?","")==nil)
+assert(Moon.continuation("Use `SQLite` or `DuckDB`.","")=="how do SQLite and DuckDB compare for this project?")
 assert(Moon.continuation("Would you like me to review the build?", "")=="can you review the build?")
 local request=Moon.continuation("I can fix the build. Test a 15-second gap. Where is the current Demo source folder?", "what now")
 assert(request:find("Demo",1,true) and request:find("15-second gap",1,true))
@@ -104,17 +116,73 @@ Sessions.archive("sample")
 assert(called[1]=="sessions.archive:sample")
 lastToast.action.run()
 assert(called[2]=="sessions.unarchive:sample")
-local before=#called
-Sessions.delete("one")
-Sessions.delete("two")
-assert(#called==before)
+local function deleted(id)
+    local moved=false
+    Sessions.delete(id):after(function() moved=true end, function() error("move failed") end)
+    assert(moved)
+end
+local now = {state="ready",chats={},archived={{id="archive"}}}
+Sessions.now:set(now)
+assert(Sessions.days()==30)
+deleted("one")
+assert(called[3]=="sessions.archive:one")
+table.insert(now.archived,{id="one"})
+assert(#Sessions.archived:get()==1 and Sessions.archived:get()[1].id=="archive")
+local start=Sessions.trash:get().one.at
+assert(Sessions.expires(Sessions.trash:get().one)==start+30*86400)
 lastToast.action.run()
-tick()
-assert(#called==before)
-Sessions.delete("three")
-assert(#called==before)
-tick()
-assert(called[3]=="sessions.delete:three")
+assert(called[4]=="sessions.unarchive:one" and not Sessions.trash:get().one)
+Sessions.retention:set("7")
+deleted("archive")
+assert(#called==4)
+local deadline=Sessions.expires(Sessions.trash:get().archive)
+Sessions.retention:set("14")
+assert(deadline==Sessions.trash:get().archive.at+7*86400)
+Sessions.sweep(deadline-1)
+assert(#called==4)
+now.archived[1].status="working"
+Sessions.sweep(deadline)
+assert(#called==4)
+now.archived[1].status=nil
+local call=ui.call
+ui.call=function() return {after=function(_,_,fail) fail("offline") end} end
+Sessions.sweep(deadline)
+assert(Sessions.trash:get().archive)
+ui.call=call
+Sessions.sweep(deadline)
+Sessions.sweep(deadline+1)
+assert(called[5]=="sessions.delete:archive" and #called==5)
+assert(not Sessions.trash:get().archive)
+Sessions.trash:set({one={at=1,days=0},unknown={at=1,days=7}})
+Sessions.sweep(deadline+2)
+assert(#called==5)
+Sessions.trash:set({one={at=1,days=7}})
+now.chats={{id="one"}}
+now.archived={}
+Sessions.sweep(deadline+3)
+assert(#called==5 and not Sessions.trash:get().one)
+print("Passed trash separation, undo, restore, deadline, retry and stale marker checks")
+
+local effects={}
+ui.effect=function(fn) table.insert(effects,fn) fn() end
+local plan={running=true,todos={{state="doing",text="check"}}}
+local binding=Asks.bind({id=function()return "test" end,session=function()return plan end,chosen=state(nil,{}),asked=state(nil,{}),hidden_todo=state(nil,nil)})
+assert(#binding.todos:get()==1)
+binding.on_dismiss_todos()
+assert(#binding.todos:get()==0)
+plan.todos[1].text="another"
+assert(#binding.todos:get()==1)
+plan.todos[1].state="done"
+assert(#binding.todos:get()==0)
+plan.todos[1].state="pending"
+plan.running=false
+for _,fn in effects do fn() end
+assert(#binding.todos:get()==0)
+plan.running=true
+assert(#binding.todos:get()==0)
+plan.todos[1].state="doing"
+assert(#binding.todos:get()==1)
+print("Passed active, dismissed, updated, complete, idle and stale todo checks")
 
 -- Exercise the mounted rail callbacks with immediate transitions and timers.
 for _,name in {"column","list","row","text","button","canvas","div"} do ui[name]=identity end
@@ -157,4 +225,44 @@ assert(visible==1 and lookups==1)
 rail[2].on_click()
 assert(visible==2 and lookups==2)
 assertResting()
-print("Passed prompt rail, suggestion, preview, bookmark, chat marker, usage group, archive undo, delete undo and expiry checks")
+print("Passed prompt rail, suggestion, preview, bookmark, chat marker, usage group, archive undo and continuation checks")
+
+local handoffs={}
+ui.call=function(name,args)
+    assert(name=="chat.takeover")
+    table.insert(handoffs,args)
+    return {after=function(_,done) done(true) end}
+end
+ui.after=function(ms,fn)
+    assert(ms==0)
+    local d={fn=fn}
+    table.insert(deferred,d)
+    return function() d.fn=nil end
+end
+Store.catalog:set({models={
+    {value="codex/one",harness="codex",label="One"},
+    {value="claude/two",harness="claude",label="Two",efforts={{value="high"}}},
+    {value="devin/three",harness="devin",label="Three",options={{id="lead",choices={{id="third"}}}}},
+}})
+Store.draft:set({id="draft",text="still typing"})
+local model,effort,fast,options=state(nil,"codex/one"),state(nil,"low"),state(nil,false),state(nil,{})
+Store.takeover("chat","codex/one",model,effort,fast,options)
+model:set("claude/two")
+Store.takeover("chat","claude/two",model,effort,fast,options)
+effort:set("high")
+tick()
+assert(#handoffs==1 and handoffs[1].session=="chat" and handoffs[1].harness=="claude")
+assert(handoffs[1].model=="claude/two" and handoffs[1].effort=="high")
+assert(handoffs[1].text==nil and Store.draft:peek().text=="still typing")
+assert(lastToast.title=="Continuing with Two")
+options:set({lead="third",contextWindow="1m"})
+model:set("devin/three")
+Store.takeover("chat","devin/three",model,effort,fast,options)
+-- A streaming refresh restores the previous model before the picker settles.
+model:set("codex/one")
+Store.catalog:set({models={}})
+tick()
+assert(#handoffs==2 and handoffs[2].harness=="devin" and handoffs[2].model=="devin/three")
+assert(handoffs[2].effort==nil and handoffs[2].options.lead=="third" and handoffs[2].options.contextWindow==nil)
+assert(Store.draft:peek().text=="still typing")
+print("Passed model handoff, rapid selection, draft, provider options and streaming refresh checks")

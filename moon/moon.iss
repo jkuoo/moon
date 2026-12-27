@@ -11,7 +11,7 @@
 #ifndef OutputDir
   #define OutputDir "."
 #endif
-#define AppVersion "1.1.0"
+#define AppVersion "1.2.0"
 
 [Setup]
 AppId={{E69AD026-3115-4650-BB24-288E3C131839}
@@ -223,9 +223,14 @@ begin
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
+var
+  Command: String;
 begin
   if Step = usUninstall then
   begin
+    if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Moon', Command) then
+      if CompareText(Command, ExpandConstant('"{app}\zeron.exe"')) = 0 then
+        RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Moon');
     UpdateCliPath(False);
     StopMoon;
   end;

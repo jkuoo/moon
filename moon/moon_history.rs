@@ -2,6 +2,31 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value as Json, json};
 use std::{fs, path::Path};
 
+// Old provider transcripts can contain Moon's entire history envelope in
+// place of a user message. Match only generated headers with valid role data.
+pub(crate) fn visible_prompt(body: &str) -> Option<&str> {
+    let mut current = body;
+    for _ in 0..4 {
+        if ![
+            "Continue this conversation using the following prior conversation as context.",
+            "This conversation was started with a different AI provider and you are now taking over.",
+            "While you were away, this conversation continued with a different AI provider.",
+            "Your previous session could not be restored, so this turn is continuing in a fresh session.",
+            "The user selected this model while a reply was in progress.",
+        ].iter().any(|prefix| current.starts_with(prefix)) { break; }
+        let Some((_, rest)) = current.split_once("\n<conversation>\n") else { break };
+        let Some((raw, tail)) = rest.split_once("\n</conversation>\n\n") else { break };
+        let Ok(rows) = serde_json::from_str::<Vec<Json>>(raw) else { break };
+        if rows.is_empty() || !rows.iter().all(|r| matches!(r["role"].as_str(), Some("user" | "assistant"))
+            && r["text"].is_string()) { break; }
+        if tail.starts_with("Continue the user's unfinished request from where the interrupted model left off.") {
+            return None;
+        }
+        current = tail;
+    }
+    Some(current)
+}
+
 fn role_message(raw: &Json) -> Option<Json> {
     let m = match raw["type"].as_str() {
         Some("response_item") if raw["payload"]["type"] == "message" => &raw["payload"],
@@ -31,6 +56,7 @@ fn role_message(raw: &Json) -> Option<Json> {
             .join("\n"),
         _ => m["text"].as_str()?.to_owned(),
     };
+    let body = if role == "user" { visible_prompt(&body)? } else { body.as_str() };
     if body.trim().is_empty()
         || (role == "user"
             && [
@@ -586,6 +612,18 @@ mod tests {
     use super::*;
     #[test]
 
+    fn moon_history_hides_only_valid_replay_envelopes() {
+        let header = "Continue this conversation using the following prior conversation as context.";
+        let payload = json!([{"role":"user","text":"historical"}]);
+        let wrapped = format!("{header}\n(52 earlier messages omitted for length.)\n<conversation>\n{payload}\n</conversation>\n\n");
+        let text = format!("{wrapped}add a checklist");
+        assert_eq!(role_message(&json!({"role":"user", "content":text})).unwrap()["content"], "add a checklist");
+        assert_eq!(role_message(&json!({"role":"assistant", "content":text})).unwrap()["content"], text);
+        assert_eq!(visible_prompt(header), Some(header));
+        assert!(visible_prompt(&format!("{wrapped}Continue the user's unfinished request from where the interrupted model left off.")).is_none());
+    }
+
+    #[test]
     fn moon_picker_selects_only_named_local_conversation() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();

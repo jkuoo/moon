@@ -281,7 +281,7 @@ fn stage<R: Read>(
     result.map(|_| dest)
 }
 
-fn installed_dir() -> Option<PathBuf> {
+pub(crate) fn installed_dir() -> Option<PathBuf> {
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
     let key: Vec<u16> = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{E69AD026-3115-4650-BB24-288E3C131839}_is1"
         .encode_utf16().chain([0]).collect();

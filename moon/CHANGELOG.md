@@ -1,5 +1,29 @@
 # Moon releases
 
+## 1.2.0
+
+**Windows x64** · Download `Moon-1.2.0-setup.exe` below. Finish active work and close Moon and its CLI before a manual upgrade. The unsigned installer reuses your existing Moon profile. With automatic updates enabled, Moon 1.1.0 downloads the update and installs it after an idle exit.
+
+### Conversations and models
+
+- Switch models during a reply to continue in the same chat without sending another message. Moon shares recent messages, partial progress and selected tool context with the chosen provider. Your draft and queue stay separate. Check interrupted commands before repeating them.
+- Hover over your prompt and choose **Edit message** to revise it or pick another model. **Save and resend** replaces that turn and everything after it. Rewinding also removes the associated model switch. Restoring eligible file changes remains optional.
+- Moon keeps Devin sessions separate from the standalone Devin history and hides older handoff instructions in imported conversations. The SWE-2.1 Ultrafast picker checks that Devin accepts both the model and speed.
+- Replace a saved Claude Code, Pi or OpenCode API key from **Settings → Providers** without removing the account or losing its settings.
+
+### Dictation and interface
+
+- Click the microphone to start and the square to finish. Live captions appear as particles flow from the waveform to the words. The timer sits in the upper right. Escape cancels and keeps your draft. The keyboard shortcut still supports push-to-talk.
+- Local recognition previews recent speech and may revise it. When you stop, Moon transcribes the full recording into an editable draft.
+- Dropdown highlights have even margins, and Windows uses fractional letter positions for more consistent spacing.
+- Dismiss compact notifications by clicking, swiping or using the close button. Completed and idle checklists disappear automatically. Follow-up suggestions focus on concrete unfinished work.
+
+### Chat recovery and startup
+
+- Restore deleted chats from **Settings → Trash**. The default retention period is 30 days. Choose 7, 14, 30, 60 or 90 days for future deletions. Expired chats are permanently deleted when Moon checks Trash. Regular archives do not expire.
+- Enable **Settings → General → Start Moon at sign-in** to reopen the app after signing in to Windows.
+- The engine can resume eligible interrupted replies from the past 12 hours, with up to three consecutive recovery attempts. Stopped replies and chats waiting for input stay paused. Running terminal processes cannot be restored.
+
 ## 1.1.0
 
 **Windows x64** · Upgrade an existing Moon installation by running `Moon-1.1.0-setup.exe` once. Finish active work and close Moon first. The installer is unsigned and keeps the existing chat database and settings.

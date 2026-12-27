@@ -4,7 +4,7 @@
 
 ## Updates on Windows
 
-Moon 1.1.0 adds automatic updates for the installed desktop and its bundled CLI. Install 1.1.0 once if you have 1.0.0. Your chats and preferences stay in their existing profile.
+Moon 1.1.0 and later support automatic updates for the installed desktop and its bundled CLI. If you have 1.0.0, run the latest installer once. Your chats and preferences stay in their existing profile.
 
 - **Settings → About → Automatic updates** is on by default. After startup, Moon checks the latest stable release on [jkuoo/moon](https://github.com/jkuoo/moon/releases) about every six hours. The check sends no chats, account information or project paths.
 - Moon downloads a newer installer in the background and checks its length and SHA-256 against GitHub's release metadata. This trusts the repository's release publishers and GitHub over HTTPS. The installer has no Authenticode signature.
@@ -39,14 +39,21 @@ Use `cargo build --release --locked -p moon` to build just the terminal client. 
 ## Chat controls
 
 - **Settings → Account switching** has an opt-in switch for each supported provider. When Moon sees an exhausted allowance or a blocked turn it asks the provider to activate another saved login once idle. The login changes for the provider on this device. Moon skips known exhausted, signed-out and unswitchable accounts. Keep requests on the same provider. Check the active account and retry a stopped turn manually to avoid running tools twice.
+- **Settings → General → Start Moon at sign-in** opens the installed desktop app when you sign in to Windows. The switch controls the current Windows account. If Windows also disabled Moon under Settings → Apps → Startup, enable it there.
+- **Restart recovery** runs whenever Moon's engine opens. It automatically continues eligible replies interrupted in the past 12 hours, with up to three consecutive recovery attempts. Fresh provider sessions receive recent text, partial progress and selected tool context. Stopped or finished work stays stopped, and chats that were waiting for your input need a new message. Recovery cannot restore a live terminal process or guarantee that an interrupted command finished. Check the project's state before repeating an action.
 - **Activity** keeps working chats in the list by default. Settings → Activity can still move them into a separate Working group.
 - **Settings → General → Add to queue / Send now** controls the main and side chat shortcuts during a reply. A fresh profile queues with Enter and sends now with Ctrl+Enter. The choices also include Alt+Enter and Ctrl+Shift+Enter. The two actions always have different shortcuts. Send now uses the same engine path as promoting a queued message. It can interrupt a turn if the agent cannot steer or if the configuration changes. Shift+Enter inserts a newline. The existing Send with setting still controls idle chats.
 - **Fork chat** in the sidebar menu creates an independent chat through the latest completed reply. The two chats share the checkout.
-- **Rewind chat** next to Copy on a user message removes that prompt and the later conversation from the current chat. The separate file checkbox starts off. Review the listed paths before enabling it. Moon refuses stale confirmations and conflicting worktree changes. Rewind does not erase provider records, database history, log files or other external effects.
+- **Edit message** is available when you hover over your own message in the main chat. Revise the text, choose a reply model and click **Save and resend**. You can keep the words and change just the model. Moon replaces the selected turn and everything after it in the same chat. Cancel keeps the original conversation. The editor sends text only and leaves the composer draft alone.
+- **Rewind chat** next to Copy removes that prompt, the provider switch immediately before it and the later conversation. Earlier switches remain. Both rewind and edit offer an optional file restore checkbox, initially off. Review the listed paths before enabling it. Moon refuses stale confirmations and conflicting worktree changes. Rewind does not erase provider records, database history, log files or other external effects.
 - **Output speed** beneath a reply uses reported output tokens divided by elapsed turn time, including tool waits. A missing measurement leaves the readout blank.
 - **Open chats folder** opens `%LOCALAPPDATA%\Moon\Chats`. Completed turns, forks and rewinds update one plain Markdown file per chat. The names use a hash of the chat ID. Treat these as private, generated text copies. The app still loads its local database from `profiles\local\docs.sqlite3` under the Moon data directory. Previous chats appear in the folder when updated. The Markdown exports are for reading. Editing one won't change the chat.
-- **Switching models** keeps the same Moon chat. Pick the next provider in the composer and send your next message there. Fresh Codex and Claude sessions use recent context from Moon. Moon starts temporary Codex threads and disables Claude's native transcript persistence. This leaves previously saved provider chats alone. A switch sends recent messages and selected tool context to the chosen provider, subject to size limits. Live tools, provider settings and the complete state of a long conversation do not transfer. Other providers can retain their own records.
-- **Devin** retries transient status checks and allows up to five seconds for a successful browser login to finish writing its private file.
+- **Switching models** while a local chat is working stops the current reply and automatically continues in the same chat with the model you pick. This sends recent messages, the partial reply and selected tool context to the chosen provider immediately, subject to size limits. Your draft and queued messages stay separate. An idle chat or one waiting for your input keeps the choice for your next message. Changing effort alone leaves the current reply running.
+- **What carries over** includes the shared project files. A model switch starts a fresh provider session. Live tools, private reasoning and original attachments do not transfer. Check the state of interrupted commands before repeating them. Moon uses temporary Codex threads and disables Claude's native transcript persistence. Previously saved provider chats stay in place. Other providers can retain their own records.
+- **Devin** uses a separate session store under Moon’s data directory (`provider-sessions/devin/cli`). New Moon runs keep using your usual Devin sign-in. They start from the Moon transcript and leave existing standalone Devin chats alone. Older handoff envelopes are hidden when displaying and importing messages. Long conversations use shorter excerpts from older turns to leave room for the latest request and progress. Providers may still retain their own service records.
+- **Edit API key** is in **Settings → Providers → …** for saved local Claude Code, Pi and OpenCode keys. Paste a replacement into the masked field and choose **Save**. The account, active selection, name and custom Claude endpoint stay in place. Standard keys are checked with their provider. Custom endpoint keys get a local format check only. An ongoing reply keeps its existing credentials.
+- **SWE-2.1 Ultrafast** uses Devin’s session model and speed controls together. Moon checks that Devin applied Ultrafast before submitting your request. If the session doesn’t offer it, you can refresh the models or choose another speed.
+- **Devin sign-in** retries transient status checks and allows up to five seconds for a successful browser login to finish writing its private file.
 
 ## Context and usage
 
@@ -87,7 +94,7 @@ Moon is an independent build of [Zeron](https://github.com/zeronsh/zeron) (MIT) 
 
 1. Get a copy of Zeron's source at the wanted tag, outside this folder, and put an empty file named `.moon-source` in it.
 2. `cargo build --release` in this workspace.
-3. `node moon/prepare.js <source>` applies `moon.patch`, copies `moon_rewind.rs`, `moon_transfer.rs`, `moon_history.rs`, `moon_update.rs`, `moon_usage.rs`, `usage.luau`, `import.luau` and the two Moon plugins into place, then runs `rename.js`.
+3. `node moon/prepare.js <source>` applies `moon.patch`, copies `moon_rewind.rs`, `moon_transfer.rs`, `moon_history.rs`, `moon_update.rs`, `moon_usage.rs`, `usage.luau`, `import.luau` and the two Moon plugins into place, then runs `rename.js`. The Windows build uses `renderer.js` to prepare a private copy of the locked zgx GPU crate for fractional letter positioning. It reads the pinned Cargo checkout and fetches dependencies if missing.
 4. `moon/build.sh <source> <output folder>` from Git Bash. The output folder must not exist yet.
 5. `<output folder>\zeron.exe --verify-package` must exit 0.
 
@@ -99,7 +106,7 @@ To change Zeron's code, use a second copy, so that unchanged files in `<source>`
 
 ## Making the installer
 
-Run `moon/installer.sh <source> <output folder of the build> <folder for the installer>` from Git Bash. It needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`) and makes `Moon-1.1.0-setup.exe` from `moon.iss`. It installs for one user without administrator rights. Installing and uninstalling end a running Moon. Uninstalling keeps chats (`%LOCALAPPDATA%\Moon`), interface preferences (`%APPDATA%\Moon`) and local model settings (`%USERPROFILE%\.rustharness`).
+Run `moon/installer.sh <source> <output folder of the build> <folder for the installer>` from Git Bash. It needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`) and makes `Moon-1.2.0-setup.exe` from `moon.iss`. It installs for one user without administrator rights. Installing and uninstalling end a running Moon. Uninstalling keeps chats (`%LOCALAPPDATA%\Moon`), interface preferences (`%APPDATA%\Moon`) and local model settings (`%USERPROFILE%\.rustharness`).
 
 ### Publishing an update
 
@@ -122,7 +129,11 @@ Open **Settings → General → Conversation tools** to change the prompt rail, 
 - Hover over a tick to preview your prompt and a brief excerpt of its reply. Click to jump. Click the ribbon inside the preview or Shift+click the tick to toggle a bookmark. The ribbon below the rail cycles through saved prompts in this conversation. All ticks return to the same size when the pointer leaves. Saved prompts keep their accent color. Bookmarks are local to this desktop profile.
 - Use **Ctrl+F** to find text inside the chat. Use **Chat marker** on a sidebar entry to label the whole chat.
 - The idle composer shows a complete follow-up when one fits. Tab copies it into your draft. Escape dismisses it. Typing your own text hides it. Suggestions use local rules on the latest exchange and make no provider requests.
-- Use **Undo** within eight seconds of archiving or confirming deletion. Deletion waits for that timer. Use **Settings → Notifications** for optional completion and input-request sounds.
+- Follow-ups appear for specific unfinished work such as a named failing test or a proposed review. Moon leaves the draft empty when it has no clear suggestion.
+- Click the text of an in-app notification, drag it sideways, or use its close button to dismiss it. Undo is independent. **Settings → Notifications** controls optional completion and input-request sounds.
+- Archive has an eight-second Undo. Moving a chat to Trash saves the original chat in the engine archive with a local expiration record. Open **Settings → Trash** to restore it. New deletions have a 30-day retention period by default. Choose 7, 14, 30, 60 or 90 days for future deletions. Ordinary archives never expire.
+- The desktop checks deadlines on startup and hourly while open. If closed at expiry, it checks on the next launch. Permanent deletion uses the engine's existing chat deletion operation, including dependent chats. Exported files, provider records and independent backups are separate. Other clients without this desktop profile's Trash records may show trashed conversations as archived.
+- Finished or idle checklists disappear from the composer. Dismiss an active checklist with its close button. Click the microphone to start dictating and the square to stop, or hold the dictation shortcut. Escape or the × cancels. A local speech model previews the latest phrase about every 800 ms when speech is detected. The caption can change. The final pass uses the full recording and inserts it once at the caret. Reduced motion skips the particle trail.
 
 ## CLI and Windows controls
 
