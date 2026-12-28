@@ -163,7 +163,10 @@ return function(zeron: any)
 	end
 
 	-- The file dialog waits for the person, so it has a lane of its own.
-	local reads, writes, dialogs = lane(), lane(), lane()
+	local reads, writes, dialogs, catalog, measurements = lane(), lane(), lane(), lane(), lane()
+	-- Neither network lookup nor a benchmark may block status probes or Stop.
+	M.catalog = catalog.add
+	M.measure = measurements.add
 
 	function M.read(args: { string }, timeout: number, done: (answer: Answer) -> ())
 		reads.add(args, timeout, done)
@@ -181,6 +184,8 @@ return function(zeron: any)
 		reads.reap()
 		writes.reap()
 		dialogs.reap()
+		catalog.reap()
+		measurements.reap()
 	end
 
 	function M.await(args: { string }, timeout: number): Answer

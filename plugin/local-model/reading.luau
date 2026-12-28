@@ -14,6 +14,7 @@ export type Chat = {
 	last_in: number?,
 	last_out: number?,
 	speed: number?,
+	prompt_speed: number?,
 	working: boolean,
 }
 export type Reading = {
@@ -24,6 +25,11 @@ export type Reading = {
 	gpu: Gpu?,
 	server_ram_mb: number?,
 	server_cpu: number?,
+	active_requests: number?,
+	loading_percent: number?,
+	acceptance_rate: number?,
+	generation_tps: number?,
+	prompt_tps: number?,
 	slots: Meter?,
 	chat: Chat?,
 	today: Totals?,
@@ -94,6 +100,7 @@ local function chat(value: any, now_ms: any): Chat?
 		last_in = if last then number(last.input_tokens) else nil,
 		last_out = if last then number(last.output_tokens) else nil,
 		speed = if last then number(last.output_per_second) else nil,
+		prompt_speed = if last then number(last.prompt_per_second) else nil,
 		working = M.working(c.working, c.updated_ms, now_ms),
 	}
 end
@@ -121,6 +128,9 @@ function M.from(json: any): Reading?
 	end
 	local server = record(top.server) or {}
 	local usage = record(top.usage) or {}
+	local telemetry = record(server.telemetry) or {}
+	local rates = record(telemetry.rates) or {}
+	local work = record(telemetry.work) or {}
 	return {
 		at_ms = number(top.at_ms),
 		cpu = number(system.cpu_percent),
@@ -129,6 +139,11 @@ function M.from(json: any): Reading?
 		gpu = gpu(top.gpu),
 		server_ram_mb = number(server.server_ram_mb),
 		server_cpu = number(server.cpu_percent),
+		active_requests = number(top.active_requests) or number(server.active_requests) or number(work.active) or number(server.slots_busy),
+		loading_percent = number(top.loading_percent) or number(server.loading_percent),
+		acceptance_rate = number(top.acceptance_rate) or number(server.acceptance_rate),
+		generation_tps = number(top.generation_tps) or number(server.generation_tps) or number(rates.answer_tok_s),
+		prompt_tps = number(top.prompt_tps) or number(server.prompt_tps) or number(rates.prefill_tok_s),
 		slots = meter(server.slots_busy, server.slots_total),
 		chat = chat(usage.latest, top.at_ms),
 		today = totals(usage.today),

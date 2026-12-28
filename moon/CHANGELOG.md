@@ -1,5 +1,31 @@
 # Moon releases
 
+## 1.3.0
+
+**Windows x64** · Download `Moon-1.3.0-setup.exe` below or use **Settings → About → Check now**. Moon 1.1 and 1.2 can install the update on an idle exit. Close the CLI first. Manual upgrades reuse your Moon profile. The installer is unsigned.
+
+### Local models
+
+- Run Strata alongside the existing llama.cpp option. Choose an engine under **Local model → Models**. Import a local model or choose a Hugging Face variant, resume interrupted downloads and verify the files against their checksums. Model weights are downloaded separately.
+- Manage favorites, split files and companion files. Moon distinguishes files it downloaded from models you linked on disk. Strata checks model compatibility before loading. Vision and speculative decoding require compatible models and companion files.
+- Save settings per model and engine, tune context and compaction, run benchmarks and inspect server logs. See which model is loaded and start or unload it from Moon.
+- Switch local models from the chat picker after a reply finishes or you press **Stop**. Moon checks the new server and context size before switching and attempts to recover the previous server if loading fails. The conversation stays in place.
+- **Tool rounds per message** now defaults to zero for unlimited rounds. Positive limits still work. Text continuations and context summaries no longer use up tool rounds. Repetitive calls show a warning. Stop, tool approvals and automatic compaction remain available.
+
+### Provider accounts and model picker
+
+- Keep Claude subscriptions and API keys separate when standalone settings point to a different gateway. This fixes a cause of repeated 401 errors. Clarify account usage and remove a misleading update warning.
+- Show the version behind Claude’s recommended model. Keep Opus 5 distinct from Opus 5.5 and 5.6 and include Opus 4.6 and Sonnet 4.6 in the fallback list. Models still require provider access.
+- Use **Refresh models** in the picker to check connected providers again. Search by display name or model ID across providers. Handle spaces, dots, hyphens and underscores. Keep valid Codex and Devin entries when some model fields are missing.
+- Collapse duplicate Devin rows when the same model has a default ID and separate reasoning IDs. SWE-2.1, Ultrafast and Priority keep distinct entries. Moon refreshes older model lists without changing chats.
+- Prefer standalone Codex installations on Windows. Moon avoids the ChatGPT app’s private runtime and starts its engine from its own directory to reduce update conflicts.
+
+### Windows and updates
+
+- Center the Stop square in chat and dictation controls. Keep **Choose model** evenly padded when there is no provider icon. This prompt lets you pick a replacement when a previously selected local model is unavailable.
+- Cover the window with a solid background during focus, resize and fullscreen transitions. Restore frosted glass after the Windows backdrop is ready.
+- Starting with this version, verified updates show a notification and a title bar button. Choose **Restart to update** when idle, dismiss the notice and use the button later, or let Moon install on a normal idle exit. Moon checks for active chats and CLI use before restarting and confirms the installed version on launch.
+
 ## 1.2.0
 
 **Windows x64** · Download `Moon-1.2.0-setup.exe` below. Finish active work and close Moon and its CLI before a manual upgrade. The unsigned installer reuses your existing Moon profile. With automatic updates enabled, Moon 1.1.0 downloads the update and installs it after an idle exit.

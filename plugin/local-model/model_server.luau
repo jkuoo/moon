@@ -1,7 +1,7 @@
 --!strict
 
 local STATUS_TIMEOUT = 15
-local ACTION_TIMEOUT = 45
+local ACTION_TIMEOUT = 290
 local LOG_TIMEOUT = 20
 local LOG_LINES = 200
 local LOG_MAX_BYTES = 400000
@@ -215,15 +215,15 @@ return function(llamactl: any)
 		if log_kind:peek() == "idle" then
 			log_kind:set("loading")
 		end
-		llamactl.read({ "log", "--tail", tostring(LOG_LINES) }, LOG_TIMEOUT, function(answer: any)
+		llamactl.read({ "logs", "--json" }, LOG_TIMEOUT, function(answer: any)
 			log_asking = false
 			log_busy:set(false)
-			if not answer.ok then
-				log_trouble:set(answer.why)
+			if not answer.ok or type(answer.json) ~= "table" or type(answer.json.text) ~= "string" then
+				log_trouble:set(llamactl.message(answer) or llamactl.problem(answer) or "The log was unavailable.")
 				log_kind:set("failed")
 				return
 			end
-			local text = log_text(answer.stdout)
+			local text = log_text(answer.json.text)
 			log:set(text)
 			log_trouble:set("")
 			log_kind:set(if text == "" then "empty" else "ready")

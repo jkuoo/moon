@@ -2,25 +2,28 @@
   "id": "local-model",
   "name": "Local model",
   "version": "1.2.0",
-  "description": "Your local llama.cpp server, run through llamactl: choose its program and model, start, stop and watch it from a page in the sidebar or a small card over the window, and set its provider up in Settings.",
+  "description": "Run local models with llama.cpp or Strata. Manage engines, models, downloads and performance from the Local model page.",
   "entry": "init.luau",
-  "permissions": ["pages.add", "commands", "ui.add", "tools"],
+  "permissions": ["pages.add", "commands", "ui.add", "tools", "navigate"],
   "commands": ["llamactl"],
   "tools": [
     {
       "name": "local_model_status",
-      "description": "Whether the local llama.cpp model server on this device is running, loading or stopped, as llamactl reports it: running, healthy, loading, pid, model, base_url, context_window, gpu memory, server RAM, uptime and a message.",
+      "description": "Read the local inference engine status, loaded model, context window and available GPU and memory readings.",
       "input": { "type": "object", "properties": {} }
     }
   ],
-  "settings_description": "How this app reaches your local llama.cpp server. Each value is handed to llamactl as you change it.",
+  "settings_description": "Open Local model in the sidebar to load a model, download files or tune a profile.",
   "settings": [
+    { "id": "inference_engine", "kind": "choice", "section": "Engine", "label": "Inference engine", "description": "Choose the preferred engine. Load a model from the Local model page to switch the running server.", "style": "segmented", "options": [{ "label": "llama.cpp", "value": "llama.cpp" }, { "label": "Strata", "value": "strata" }], "default": "llama.cpp" },
     { "id": "name", "kind": "text", "section": "Provider", "label": "Provider name", "description": "The name this provider goes by.", "placeholder": "local", "default": "local" },
     { "id": "base_url", "kind": "text", "section": "Provider", "label": "Base URL", "description": "The server's OpenAI-compatible address.", "placeholder": "http://127.0.0.1:8080/v1", "default": "http://127.0.0.1:8080/v1" },
     { "id": "api_key", "kind": "text", "section": "Provider", "label": "API key", "description": "A local server ignores it. Leave it as \"none\" unless yours asks for a key. It is shown as typed and stored unencrypted on this PC.", "placeholder": "none", "default": "none" },
     { "id": "model", "kind": "text", "section": "Provider", "label": "Model", "description": "The model's name, as the server knows it. Choosing a model on the Local model page sets it.", "placeholder": "No model configured", "default": "" },
     { "id": "context_window", "kind": "number", "section": "Provider", "label": "Context window", "description": "How many tokens the model reads at once. Takes effect when the server restarts.", "min": 4096, "max": 1048576, "step": 1024, "unit": "tokens", "default": 65536 },
     { "id": "max_output_tokens", "kind": "number", "section": "Provider", "label": "Max output tokens", "description": "The most tokens one reply may run to.", "min": 256, "max": 131072, "step": 256, "unit": "tokens", "default": 16384 },
-    { "id": "autostart", "kind": "switch", "section": "Server", "label": "Start the server automatically", "description": "When a chat needs the model and the server isn't running, llamactl starts it.", "default": true }
+    { "id": "autostart", "kind": "switch", "section": "Server", "label": "Start the server automatically", "description": "When a chat needs the model and the server isn't running, llamactl starts it.", "default": true },
+    { "id": "compact_at_percent", "kind": "number", "section": "Agent", "label": "Auto-compact at", "description": "Summarize older messages when the conversation reaches this share of the context window. Space for output can trigger compaction earlier.", "min": 30, "max": 95, "step": 1, "unit": "%", "default": 75 },
+    { "id": "max_tool_rounds", "kind": "number", "section": "Agent", "label": "Tool rounds per message", "description": "Use 0 for unlimited rounds. Each reply that calls tools counts once. Press Stop to interrupt. Changes apply to the next message.", "min": 0, "max": 1000000, "step": 1, "default": 0 }
   ]
 }

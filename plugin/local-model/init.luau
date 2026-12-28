@@ -5,10 +5,11 @@ local llamactl = require("./llamactl")(zeron)
 local server = require("./model_server")(llamactl)
 local sync = require("./sync")(zeron, llamactl)
 local stats = require("./stats")(zeron, llamactl, server)
-local readout = require("./readout")(zeron, server, stats)
 local setup = require("./setup")(zeron, llamactl, server, sync)
+local studio = require("./studio")(zeron, llamactl, server, setup, sync)
+local readout = require("./readout")(zeron, server, stats, studio)
 local card = require("./card")(zeron, server, readout, setup)
-local Page = require("./page")(zeron, server, llamactl, setup)
+local Page = require("./page")(zeron, server, llamactl, setup, studio)
 
 local BACKGROUND_SECONDS = 60
 

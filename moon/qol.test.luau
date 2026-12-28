@@ -14,6 +14,7 @@ local shared={}
 local prefers={reduced_transparency=state(nil,false)}
 local ui={
     persist=state, computed=function(f) return {get=f,peek=f} end,
+    json={decode=function(value) return value end},
     shared=function(key,default)
         if not shared[key] then shared[key]=state(key,default) end
         return shared[key]
@@ -37,7 +38,7 @@ local function identity(value) return value end
 local function require(path)
     if path=="@app/screens/chat/store" or path=="@app/screens/chat/carried" or path=="@ds/composer_atoms" then return {} end
     if path=="@ds/toast" then return {show=function(t)lastToast=t return 1 end, dismiss=function()end} end
-    if path=="@ds" then return {context_usage={grouped=tostring},toast={show=function(t) lastToast=t end}} end
+    if path=="@ds" then return {context_usage={grouped=tostring},toast={show=function(t) lastToast=t return 1 end,dismiss=function()end}} end
     if path=="@ds/transcript" or path=="@app/screens/chat/shared"
         or path=="@app/screens/settings/prefs" or path=="@app/screens/shell/route" then return {} end
     if path=="@app/screens/settings/search" then return {index=function() end} end
@@ -48,6 +49,34 @@ local function require(path)
     error(path)
 end
 -- MODULES
+do
+    local M = {}
+    local ui = { canvas = identity }
+    -- CONTROLS
+    local function empty() return "" end
+    local function absent() return nil end
+    assert(not hasMark(absent, empty))
+    assert(hasMark(function() return "claude" end, empty))
+    assert(hasMark(absent, function() return "custom" end))
+    local opus = {label="Opus 5", search_id="claude-code/claude-opus-5"}
+    assert(found(opus, "claude-opus-5") and found(opus, "opus5"))
+    assert(not found(opus, "opus 5.5"))
+    assert(found({label="GPT-6", search_id="codex/gpt-6"}, "gpt 6"))
+    assert(found({label="SWE-2.1 Ultrafast", search_id="devin/swe-2-1-lightning"}, "swe2.1"))
+    assert(not found({label="Other", value="opus-5"}, "opus"))
+    local glyph = M.StopGlyph("ink")
+    assert(glyph.w_full and glyph.h_full and glyph.pointer_events == "none")
+    for _,size in {24, 25, 28, 31.5, 32, 35} do
+        local calls = 0
+        glyph.draw({rect=function(_, x, y, w, h, color, radius)
+            assert(x == size - w - x and y == size - h - y)
+            assert(w == h and color == "ink" and radius == 3)
+            calls += 1
+        end}, size, size)
+        assert(calls == 1)
+    end
+    print("Passed Stop centering and dropdown icon spacing checks")
+end
 -- Exercise the same preference logic as the desktop, including a Windows
 -- renderer that cannot provide any native blur and a non-Windows host.
 assert(Material.frosted:get() and not Material.force_frosted:get())
@@ -239,7 +268,90 @@ ui.after=function(ms,fn)
     table.insert(deferred,d)
     return function() d.fn=nil end
 end
-Store.catalog:set({models={
+do
+    -- PICKER
+    local base=shared["chat.catalog"]
+    local raw=shared["moon.local_result"]
+    local claude={value="claude-code/claude-opus-4-8",label="Default (recommended)",harness="claude-code",default=true}
+    local fallback={value=MOON_AGENT.."/old",harness=MOON_AGENT,label="Old"}
+    local cached={harnesses={{id="claude-code"},{id=MOON_AGENT,mark="pi"}},models={claude,fallback}}
+    base:set(cached)
+    local active={id="lm-0123456789abcdef",active=true,name="First",loaded=true,engine="llama.cpp",quant="Q4",reasoning_levels={"high",42}}
+    local other={id="lm-0123456789abcdee",name="Second",engine="strata",loaded=true}
+    local function inventory(rows,enabled)
+        raw:set({catalog={managed=true,profiles=rows,enabled=enabled}})
+        return Store.catalog:get()
+    end
+    local cat=inventory({active,other,other,{id="lm-fff",name="Invalid",engine="strata"},false})
+    assert(#cat.models==3 and cat.harnesses[2].mark==nil and cached.harnesses[2].mark=="pi")
+    assert(cat.models[1].label=="Opus 4.8 (recommended)" and claude.label=="Default (recommended)")
+    local first,second=cat.models[2],cat.models[3]
+    assert(first.label=="First · Q4" and first.moon_detail=="llama.cpp · Loaded" and #first.efforts==1)
+    assert(second.moon_id==other.id and second.moon_detail=="Strata · Load")
+    assert(default_of(cat.models)==first and default_of({second})==nil and default_of({second,claude})==claude)
+    assert(missing_local(cat, fallback.value,nil) and not missing_local(cat, first.value,nil))
+    assert(missing_local(cat,second.value,nil) and not missing_local(cat,claude.value,nil))
+    local selection,shown,by_id=state(nil,first.value),state(nil,second.value),state(nil,{[second.value]=second})
+    local action
+    local opts=dropdown({model=selection,on_model_pick=function(v) action=v end},function() return selection:peek() end,
+        shown,by_id,state(),state())
+    opts.on_choose(second.value)
+    assert(action=="moon-load:"..other.id and selection:peek()==first.value and shown:peek()==first.value)
+    action=nil
+    shown:set("removed")
+    opts.on_choose("removed")
+    assert(action==nil and selection:peek()==first.value and shown:peek()==first.value)
+    active.active=false
+    other.active=true
+    cat=inventory({other,active})
+    assert(cat.models[2].moon_key==second.moon_key and cat.models[2].moon_id==nil)
+    assert(missing_local(cat,first.value,nil) and not missing_local(cat,nil,MOON_AGENT))
+    assert(#inventory({active},false).models==1 and #inventory({}).harnesses==1)
+    assert(missing_local(inventory({}),nil,MOON_AGENT))
+    assert(inventory(nil).models[2]==fallback)
+    raw:set({seq=1,ok=false})
+    assert(#Store.catalog:get().models==1, "controller failures cannot restore deleted aliases")
+    shared.plugins:set({list={{id="local-model",status="off"}}})
+    assert(#inventory({other}).models==1)
+    shared.plugins:set({list={{id="local-model",status="on"}}})
+    assert(#inventory({other}).models==2)
+    local effect,request,switched,where=nil,nil,nil,"chat"
+    ui.use_state=function(v) return state(nil,v) end
+    ui.effect=function(f) effect=f end
+    ui.invoke=function(name,v) assert(name=="moon.locals") request=v end
+    local pick,working=Store.local_picker(selection,function() return where end,function(alias) switched=alias end)
+    pick("moon-load:"..other.id)
+    assert(working() and request==other.id and selection:get()==first.value)
+    raw:set({seq=2,id=other.id,ok=true,needs_confirmation=true})
+    effect()
+    assert(not working() and lastToast.action.label=="Wait and switch")
+    lastToast.action.run()
+    assert(working() and request=="wait:"..other.id)
+    local function switched_to(p,n)
+        raw:set({seq=n,id=p.id,model=p.name,ok=true,catalog={managed=true,profiles={p}}})
+        effect()
+    end
+    switched_to(other,3)
+    assert(not working() and switched==selection:get() and switched==MOON_AGENT.."/Second")
+    pick("moon-load:"..active.id)
+    where="different chat"
+    active.active=true
+    switched_to(active,4)
+    assert(not working() and selection:get()==MOON_AGENT.."/Second")
+    where="chat"
+    pick("moon-load:"..active.id)
+    active.loaded=false
+    switched_to(active,5)
+    assert(not working() and selection:get()==MOON_AGENT.."/Second")
+    assert(lastToast.tone=="warning")
+    local remote=table.clone(cached)
+    remote.device="elsewhere"
+    base:set(remote)
+    assert(inventory({other}).models[2]==fallback)
+    raw:set("")
+    print("Passed local picker selection, stale models, engine labels, Claude versions, invalid and remote catalog checks")
+end
+shared["chat.catalog"]:set({harnesses={},models={
     {value="codex/one",harness="codex",label="One"},
     {value="claude/two",harness="claude",label="Two",efforts={{value="high"}}},
     {value="devin/three",harness="devin",label="Three",options={{id="lead",choices={{id="third"}}}}},
@@ -260,9 +372,47 @@ model:set("devin/three")
 Store.takeover("chat","devin/three",model,effort,fast,options)
 -- A streaming refresh restores the previous model before the picker settles.
 model:set("codex/one")
-Store.catalog:set({models={}})
+shared["chat.catalog"]:set({harnesses={},models={}})
 tick()
 assert(#handoffs==2 and handoffs[2].harness=="devin" and handoffs[2].model=="devin/three")
 assert(handoffs[2].effort==nil and handoffs[2].options.lead=="third" and handoffs[2].options.contextWindow==nil)
 assert(Store.draft:peek().text=="still typing")
 print("Passed model handoff, rapid selection, draft, provider options and streaming refresh checks")
+
+-- One compact notice per verified release. Dismissing it leaves the button.
+do
+    local invocations={}
+    ui.invoke=function(name) table.insert(invocations,name) end
+    local s=Update.state
+    assert(not Update.visible())
+    s:set({managed=false,ready=true,version="demo"})
+    Update.run()
+    assert(not Update.visible() and #invocations==0)
+    s:set({managed=true,available=true})
+    assert(Update.visible())
+    Update.run()
+    assert(invocations[1]=="moon.update_manual")
+    s:set({managed=true,ready=true,version="1.4.0"})
+    Update.notify()
+    assert(lastToast.title=="Moon 1.4.0 is ready" and lastToast.action.label=="Restart to update")
+    lastToast.action.run()
+    assert(invocations[2]=="moon.update_restart")
+    lastToast=nil
+    Update.notify()
+    assert(lastToast==nil and Update.visible())
+    s:set({managed=true,ready=true,restarting=true,busy=true,version="1.4.0"})
+    Update.notify()
+    Update.run()
+    assert(#invocations==2)
+    s:set({managed=true,ready=true,problem=true,version="1.4.0",message="Wait for active chats"})
+    Update.notify()
+    assert(lastToast.title=="Wait for active chats" and Update.visible())
+    s:set({managed=true,ready=false,available=false,installed="1.4.0"})
+    Update.notify()
+    assert(lastToast.title=="Updated to Moon 1.4.0" and not Update.visible())
+    lastToast=nil
+    Update.notify()
+    Update.run()
+    assert(lastToast==nil and #invocations==2)
+    print("Passed update notification, title bar, restart, retry and completion checks")
+end

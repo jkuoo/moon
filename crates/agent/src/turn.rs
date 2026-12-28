@@ -1,7 +1,8 @@
 //! One turn: the user's message goes to the model, the model calls tools, and this
 //! repeats until the model answers without asking for a tool.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,6 +23,41 @@ use crate::tools;
 const DECLINED: &str = "The user declined this action. Do not retry it. Ask what they would like instead, or continue another way.";
 const STOPPED: &str = "[not run: stopped by the user]";
 const UI_OUTPUT_CHARS: usize = 20_000;
+
+/// Look for four repeats of a short cycle, including alternating tools. Keep
+/// only fingerprints, independent of context compaction and tool call IDs.
+#[derive(Default)]
+struct Repetition {
+    recent: VecDeque<u64>,
+    warned: bool,
+}
+
+impl Repetition {
+    fn observe(&mut self, calls: &[ToolCallReq]) -> bool {
+        const PERIOD: usize = 4;
+        const REPEATS: usize = 4;
+        let mut hash = DefaultHasher::new();
+        for call in calls {
+            call.name.hash(&mut hash);
+            match serde_json::from_str::<Value>(&call.arguments) {
+                Ok(args) => args.hash(&mut hash),
+                Err(_) => call.arguments.hash(&mut hash),
+            }
+        }
+        if self.recent.len() == PERIOD * REPEATS {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(hash.finish());
+        let n = self.recent.len();
+        let repeating = (1..=PERIOD).any(|period| {
+            n >= period * REPEATS
+                && (n - period * REPEATS..n - period).all(|i| self.recent[i] == self.recent[i + period])
+        });
+        let notify = repeating && !self.warned;
+        self.warned = repeating;
+        notify
+    }
+}
 
 /// Marks the chat as busy and returns the handle that stops it. This runs before the
 /// turn's task is started, so a "stop" that arrives right behind the message is not lost.
@@ -149,9 +185,21 @@ async fn run(
     params: &Value,
     token: &CancellationToken,
 ) -> Result<Value, RpcError> {
+    let _lease = rh_core::profiles::inference().map_err(|e| RpcError::internal(e.to_string()))?;
     let cfg = Config::load()
         .map_err(|e| RpcError::internal(format!("The settings file could not be read: {e:#}")))?;
-    let st = session.state.lock().await.clone();
+    let st = {
+        let mut state = session.state.lock().await;
+        // A local model change keeps the same ACP session and history.
+        // Never forward an old session's alias to a new single-model server.
+        if cfg.provider.is_local() && !cfg.server.model_path.is_empty() && !cfg.provider.model.is_empty() {
+            state.model = cfg.provider.model.clone();
+            if !cfg.provider.reasoning_levels.contains(&state.effort) {
+                state.effort = session::default_effort(&cfg.provider.reasoning_levels);
+            }
+        }
+        state.clone()
+    };
     let mut turn = Turn {
         app,
         session,
@@ -201,6 +249,14 @@ async fn run(
     };
     turn.sync().await;
 
+    if turn.cfg.provider.is_local() && !turn.cfg.server.model_path.is_empty() {
+        let note = match &outcome {
+            Ok("max_turn_requests") => Some("The configured tool-round limit was reached. Set Tool rounds per message to 0 for unlimited rounds."),
+            Ok("max_tokens") => Some("The model reached its output-token limit before it finished."),
+            _ => None,
+        };
+        if let Some(text) = note { turn.update(chunk("agent_message_chunk", text)); }
+    }
     let usage = json!({ "inputTokens": turn.input_tokens, "outputTokens": turn.output_tokens });
     match outcome {
         Ok(stop) => Ok(json!({ "stopReason": stop, "usage": usage })),
@@ -280,9 +336,16 @@ impl Turn<'_> {
         self.ensure_server().await?;
         let tool_defs = tools::definitions();
         let tool_chars = tool_defs.to_string().chars().count();
-        for _ in 0..self.cfg.agent.max_tool_rounds.max(1) {
+        let limit = self.cfg.agent.max_tool_rounds;
+        let mut rounds = 0u32;
+        let mut repetition = Repetition::default();
+        let mut reconnects = 0;
+        loop {
             if self.token.is_cancelled() {
                 return Err(LlmError::Cancelled);
+            }
+            if limit != 0 && rounds >= limit {
+                return Ok("max_turn_requests");
             }
             self.refresh().await;
             let system = context::system_prompt(&self.st.cwd, crate::accepts_images(&self.cfg));
@@ -292,6 +355,18 @@ impl Turn<'_> {
                 Err(LlmError::ContextOverflow(_)) => {
                     self.compact(overhead, Compact::Overflowed).await?;
                     self.ask(&system, &tool_defs, overhead).await?
+                }
+                Err(LlmError::Unreachable(_)) if reconnects < 2 && self.cfg.provider.is_local()
+                    && self.cfg.server.autostart && !self.cfg.server.model_path.is_empty() => {
+                    reconnects += 1;
+                    self.update(chunk("agent_message_chunk", "\n\nLocal server interrupted. Reconnecting…\n\n"));
+                    self.sync().await;
+                    tokio::select! {
+                        _ = self.token.cancelled() => return Err(LlmError::Cancelled),
+                        _ = tokio::time::sleep(Duration::from_secs(reconnects)) => {}
+                    }
+                    self.ensure_server().await?;
+                    continue;
                 }
                 other => other?,
             };
@@ -320,7 +395,30 @@ impl Turn<'_> {
             self.st.messages.push(assistant);
 
             if completion.tool_calls.is_empty() {
+                // Local profiles resume a truncated answer. Re-enter
+                // through cancellation and compaction without spending a round.
+                if completion.finish_reason == "length"
+                    && self.cfg.provider.is_local()
+                    && (!self.cfg.server.model_path.is_empty() || matches!(self.st.model.as_str(), "qwen4-35b-a3b-compact" | "Qwen4-IQ2_XS" | "Qwen4-Q2_K_XL"))
+                    && !completion.content.trim().is_empty()
+                {
+                    self.st.messages.push(json!({
+                        "role": "user",
+                        "content": "Continue directly from the cutoff. Do not repeat previous text. Finish the original request."
+                    }));
+                    continue;
+                }
                 return Ok(if completion.finish_reason == "length" { "max_tokens" } else { "end_turn" });
+            }
+            if limit != 0 {
+                rounds += 1;
+            }
+            if repetition.observe(&completion.tool_calls) && !self.token.is_cancelled() {
+                // Visible in the chat, never injected into the model's history.
+                self.update(chunk(
+                    "agent_message_chunk",
+                    "\n\n**Repeated tool calls detected.** The local agent may be looping. Press Stop if it isn't making progress.\n\n",
+                ));
             }
             for (index, call) in completion.tool_calls.iter().enumerate() {
                 if self.token.is_cancelled() {
@@ -335,7 +433,6 @@ impl Turn<'_> {
             }
             self.sync().await;
         }
-        Ok("max_turn_requests")
     }
 
     /// Records a tool's result for the model. One result may use at most a quarter of
@@ -440,6 +537,13 @@ impl Turn<'_> {
                 }
                 Ok(completion)
             }
+            Err(LlmError::Unreachable(error)) => {
+                if !partial.trim().is_empty() {
+                    self.st.messages.push(json!({"role":"assistant","content":partial}));
+                    self.st.messages.push(json!({"role":"user","content":"The server disconnected. Continue from the cutoff without repeating completed work."}));
+                }
+                Err(LlmError::Unreachable(error))
+            }
             Err(LlmError::Cancelled) => {
                 // Keep what the user already saw, so the conversation still reads correctly.
                 if !partial.trim().is_empty() {
@@ -467,14 +571,14 @@ impl Turn<'_> {
             "Starting the local model server. The model takes about half a minute to load.\n",
         ));
         let cfg = self.cfg.clone();
-        let started = tokio::task::spawn_blocking(move || rh_core::server::start(&cfg).map(|_| ())).await;
-        match started {
-            Ok(Ok(())) => {}
+        let started = tokio::task::spawn_blocking(move || rh_core::server::start(&cfg)).await;
+        let pid = match started {
+            Ok(Ok(rh_core::server::Started::New(pid) | rh_core::server::Started::AlreadyRunning(pid))) => pid,
             Ok(Err(e)) => {
                 return Err(LlmError::Unreachable(format!("The model server could not be started: {e:#}")));
             }
             Err(e) => return Err(LlmError::Other(format!("Starting the model server crashed: {e}"))),
-        }
+        };
         let deadline = Instant::now() + Duration::from_secs(240);
         loop {
             tokio::select! {
@@ -484,7 +588,8 @@ impl Turn<'_> {
             if llm::is_reachable(&self.app.http, &self.cfg.provider).await {
                 return Ok(());
             }
-            let alive = tokio::task::spawn_blocking(|| !rh_core::server::processes().is_empty())
+            let cfg = self.cfg.clone();
+            let alive = tokio::task::spawn_blocking(move || rh_core::server::is_running(&cfg,pid))
                 .await
                 .unwrap_or(true);
             if !alive {

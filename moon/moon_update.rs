@@ -345,6 +345,7 @@ fn due_in(dir: &Path) -> Duration {
     INTERVAL.saturating_sub(elapsed)
 }
 
+#[derive(Clone)]
 struct Pending {
     path: PathBuf,
     release: Release,
@@ -356,6 +357,9 @@ struct Updater {
     enabled: Cell<bool>,
     task: RefCell<Option<Arc<AtomicBool>>>,
     pending: RefCell<Option<Pending>>,
+    restarting: Cell<bool>,
+    installed: bool,
+    problem: Cell<bool>,
     available: Cell<bool>,
     message: RefCell<String>,
     listeners: RefCell<Vec<Shared>>,
@@ -377,6 +381,11 @@ async fn background<T: Send + 'static>(
 impl Updater {
     fn new(cache: Option<PathBuf>) -> Self {
         Self {
+            installed: cache
+                .as_deref()
+                .is_some_and(|dir| take_installed(dir, VERSION)),
+            restarting: Cell::new(false),
+            problem: Cell::new(false),
             enabled: Cell::new(cache.as_deref().is_some_and(automatic)),
             cache,
             task: RefCell::default(),
@@ -388,13 +397,24 @@ impl Updater {
     }
 
     fn value(&self) -> Value {
+        let pending = self.pending.borrow();
         Value::record([
+            (
+                "version",
+                Value::from(pending.as_ref().map_or("", |p| p.release.version.as_str())),
+            ),
+            (
+                "installed",
+                Value::from(if self.installed { VERSION } else { "" }),
+            ),
+            ("problem", Value::Bool(self.problem.get())),
+            ("restarting", Value::Bool(self.restarting.get())),
             ("supported", Value::Bool(true)),
             ("managed", Value::Bool(self.cache.is_some())),
             ("enabled", Value::Bool(self.enabled.get())),
             ("busy", Value::Bool(self.task.borrow().is_some())),
             ("available", Value::Bool(self.available.get())),
-            ("ready", Value::Bool(self.pending.borrow().is_some())),
+            ("ready", Value::Bool(pending.is_some())),
             ("message", Value::from(self.message.borrow().as_str())),
         ])
     }
@@ -408,6 +428,8 @@ impl Updater {
     }
 
     fn cancel(&self) {
+        self.problem.set(false);
+        self.restarting.set(false);
         if let Some(task) = self.task.take() {
             task.store(true, Ordering::Relaxed);
         }
@@ -438,12 +460,13 @@ impl Updater {
     }
 
     fn check(self: &Rc<Self>, manual_download: bool) {
-        if self.task.borrow().is_some() {
+        // A timer or a second Check now must never discard a verified update.
+        if self.task.borrow().is_some() || self.pending.borrow().is_some() {
             return;
         }
+        self.problem.set(false);
         let cancel = Arc::new(AtomicBool::new(false));
         self.task.replace(Some(cancel.clone()));
-        self.pending.take();
         self.available.set(false);
         self.publish("Checking GitHub for a new release…");
         let this = self.clone();
@@ -499,8 +522,56 @@ impl Updater {
             manual,
         }));
         Ok(format!(
-            "Moon {version} is ready. Close Moon and its terminals when chats are idle to install."
+            "Moon {version} is ready. Restart to update or install automatically on the next idle exit."
         ))
+    }
+
+    fn restart(self: &Rc<Self>, quit: Rc<dyn Fn()>) {
+        if self.task.borrow().is_some() || self.restarting.get() {
+            return;
+        }
+        let Some(pending) = self.pending.borrow().clone() else {
+            return;
+        };
+        let Some(dir) = installed_dir() else { return };
+        let endpoint = crate::engine::get().ipc_endpoint();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.task.replace(Some(cancel.clone()));
+        self.restarting.set(true);
+        self.problem.set(false);
+        self.publish("Checking that Moon can restart…");
+        let this = self.clone();
+        crate::engine::get().spawn(async move {
+            let flag = cancel.clone();
+            let result = background(move || {
+                preflight(&dir, &pending, &flag, || {
+                    let (port, data) = endpoint?;
+                    crate::engine::rpc::call_blocking(
+                        port,
+                        &data,
+                        "QuitCheck",
+                        serde_json::json!({}),
+                        Duration::from_secs(5),
+                    )
+                    .ok()
+                })
+            })
+            .await;
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            this.task.take();
+            if let Err(error) = result {
+                this.restarting.set(false);
+                this.problem.set(true);
+                if matches!(error, MISMATCH | DISK) {
+                    this.pending.take();
+                }
+                this.publish(error);
+            } else {
+                quit();
+            }
+        });
     }
 
     async fn schedule(self: Rc<Self>) {
@@ -517,7 +588,31 @@ impl Updater {
     }
 }
 
-pub fn install(host: &ScriptHost) {
+fn preflight(
+    dir: &Path,
+    pending: &Pending,
+    cancel: &AtomicBool,
+    check: impl FnOnce() -> Option<Json>,
+) -> Result<()> {
+    if !cli_idle(dir) {
+        return Err("Close the Moon CLI, then try updating again.");
+    }
+    let _guard = verified_file(&pending.path, &pending.release, cancel)?;
+    let status = check().ok_or("Moon couldn’t check running chats. Try again shortly.")?;
+    if !crate::quit_prompt::idle_for_update(&status) {
+        return Err("Wait for active chats to finish, then try updating again.");
+    }
+    Ok(())
+}
+
+// A launched installer is only an attempt. Confirm the new executable's
+// version before announcing success, including after a normal idle exit.
+fn take_installed(dir: &Path, version: &str) -> bool {
+    let marker = dir.join("installing");
+    fs::read_to_string(&marker).is_ok_and(|v| v == version) && fs::remove_file(marker).is_ok()
+}
+
+pub fn install(host: &ScriptHost, quit: impl Fn() + 'static) {
     let updater = UPDATER.with(|cell| {
         cell.get_or_init(|| {
             let cache = installed_dir()
@@ -547,6 +642,13 @@ pub fn install(host: &ScriptHost) {
     host.action("moon.update_check", move |_| {
         if crate::plugins::preview::current().is_none() {
             check.check(false);
+        }
+    });
+    let restart = updater.clone();
+    let quit: Rc<dyn Fn()> = Rc::new(quit);
+    host.action("moon.update_restart", move |_| {
+        if crate::plugins::preview::current().is_none() {
+            restart.restart(quit.clone());
         }
     });
     host.action("moon.update_manual", move |_| {
@@ -598,13 +700,24 @@ pub fn pending() -> bool {
     with_pending(|_, _| true)
 }
 
-pub fn install_on_quit() {
+pub fn restart_requested() -> bool {
+    UPDATER.with(|cell| {
+        cell.get()
+            .is_some_and(|service| service.restarting.get() && service.task.borrow().is_none())
+    })
+}
+
+pub fn install_on_quit() -> bool {
     with_pending(|dir, pending| {
         let Ok(_guard) = verified_file(&pending.path, &pending.release, &AtomicBool::new(false))
         else {
             return false;
         };
-        Command::new(&pending.path)
+        let mut setup = Command::new(&pending.path);
+        if restart_requested() {
+            setup.arg("/MOONRESTART=1");
+        }
+        let launched = setup
             .current_dir(dir)
             .args([
                 "/VERYSILENT",
@@ -616,8 +729,12 @@ pub fn install_on_quit() {
             ])
             .arg(format!("/DIR={}", dir.display()))
             .spawn()
-            .is_ok()
-    });
+            .is_ok();
+        if launched && let Some(cache) = pending.path.parent() {
+            let _ = fs::write(cache.join("installing"), &pending.release.version);
+        }
+        launched
+    })
 }
 
 #[cfg(test)]
@@ -776,6 +893,48 @@ mod tests {
         assert!(!new().enabled.get());
         save_automatic(dir.path(), true).unwrap();
         assert!(new().enabled.get());
+    }
+
+    #[test]
+    fn restart_requires_a_verified_installer_idle_chats_and_closed_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("bin")).unwrap();
+        let cli = File::create_new(root.join("bin/moon.exe")).unwrap();
+        let pending = Pending {
+            release: asset(),
+            path: root.join("setup.exe"),
+            manual: false,
+        };
+        fs::write(&pending.path, CONTENT).unwrap();
+        let flag = AtomicBool::new(false);
+        assert!(preflight(root, &pending, &flag, || panic!("locked CLI")).is_err());
+        drop(cli);
+        assert!(preflight(root, &pending, &flag, || None).is_err());
+        let check = |working| Some(serde_json::json!({"working":working,"keepRunning":true}));
+        assert!(preflight(root, &pending, &flag, || check(1)).is_err());
+        assert!(preflight(root, &pending, &flag, || check(0)).is_ok());
+        fs::write(&pending.path, b"changed").unwrap();
+        assert_eq!(preflight(root, &pending, &flag, || check(0)), Err(MISMATCH));
+    }
+
+    #[test]
+    fn ready_survives_timer_and_completion_only_reports_once_on_target_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let u = Rc::new(Updater::new(Some(dir.path().to_owned())));
+        let a = asset();
+        u.pending.replace(Some(Pending {
+            path: dir.path().join("setup.exe"),
+            release: a.clone(),
+            manual: false,
+        }));
+        u.check(false);
+        assert_eq!(u.pending.borrow().as_ref().unwrap().release, a);
+        assert!(u.task.borrow().is_none());
+        fs::write(dir.path().join("installing"), "1.5.2").unwrap();
+        assert!(!take_installed(dir.path(), "1.5.1"));
+        assert!(take_installed(dir.path(), "1.5.2"));
+        assert!(!take_installed(dir.path(), "1.5.2"));
     }
 
     #[test]

@@ -52,6 +52,8 @@ impl Default for Provider {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Server {
+    /// Inference backend for this profile. Older configurations use llama.cpp.
+    pub engine: String,
     /// Start the server when a chat needs it and it is not running.
     pub autostart: bool,
     pub exe: String,
@@ -69,6 +71,7 @@ pub struct Server {
 impl Default for Server {
     fn default() -> Self {
         Self {
+            engine: "llama.cpp".into(),
             autostart: true,
             exe: r"C:\llama\llama-server.exe".into(),
             model_path: String::new(),
@@ -91,7 +94,7 @@ impl Default for Server {
 #[serde(default)]
 pub struct Agent {
     pub command_timeout_secs: u64,
-    /// Upper bound on model/tool round trips in one turn.
+    /// Tool-bearing replies per turn. Zero means unlimited.
     pub max_tool_rounds: u32,
     /// Start summarising older conversation above this share of the context window.
     pub compact_at_percent: u8,
@@ -99,7 +102,7 @@ pub struct Agent {
 
 impl Default for Agent {
     fn default() -> Self {
-        Self { command_timeout_secs: 120, max_tool_rounds: 60, compact_at_percent: 75 }
+        Self { command_timeout_secs: 120, max_tool_rounds: 0, compact_at_percent: 75 }
     }
 }
 
@@ -476,6 +479,17 @@ mod tests {
 
     fn provider(base_url: &str) -> Provider {
         Provider { base_url: base_url.into(), ..Provider::default() }
+    }
+
+    #[test]
+    fn tool_rounds_default_to_unlimited_and_respect_existing_caps() {
+        let mut cfg: Config = toml::from_str("[agent]\ncompact_at_percent = 75").unwrap();
+        assert_eq!(cfg.agent.max_tool_rounds, 0);
+        cfg.set("agent.max_tool_rounds", "60").unwrap();
+        assert_eq!(cfg.agent.max_tool_rounds, 60);
+        cfg.set("agent.max_tool_rounds", "0").unwrap();
+        assert_eq!(cfg.agent.max_tool_rounds, 0);
+        assert!(cfg.set("agent.max_tool_rounds", "-1").is_err());
     }
 
     #[test]

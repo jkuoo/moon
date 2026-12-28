@@ -1,0 +1,206 @@
+diff --git a/crates/harness/src/executable.rs b/crates/harness/src/executable.rs
+--- a/crates/harness/src/executable.rs
++++ b/crates/harness/src/executable.rs
+@@ -72,6 +72,14 @@
+ }
+ 
+ pub(crate) fn find_on_paths(exe: &str, extra: Vec<PathBuf>) -> Option<PathBuf> {
++    find_on_paths_where(exe, extra, |_| true)
++}
++
++pub(crate) fn find_on_paths_where(
++    exe: &str,
++    extra: Vec<PathBuf>,
++    accept: impl Fn(&Path) -> bool,
++) -> Option<PathBuf> {
+     let mut candidates = Vec::new();
+     find_on_paths_matching_with(
+         exe,
+@@ -80,7 +88,7 @@
+         crate::shell_env::user_path(),
+         Platform::current(),
+         |path| {
+-            if runnable(path) {
++            if runnable(path) && accept(path) {
+                 candidates.push(path.to_path_buf());
+             }
+             false
+diff --git a/crates/harness/src/codex/mod.rs b/crates/harness/src/codex/mod.rs
+--- a/crates/harness/src/codex/mod.rs
++++ b/crates/harness/src/codex/mod.rs
+@@ -37,13 +37,45 @@
+     }
+     let mut extra = Vec::new();
+     if let Some(home) = crate::executable::home_dir() {
++        #[cfg(windows)]
++        if home.is_absolute() {
++            // An existing desktop window can predate the CLI installer's PATH change.
++            extra.push(home.join(".codex/packages/standalone/current/bin/codex.exe"));
++        }
+         extra.push(home.join(".local").join("bin").join("codex"));
+         extra.push(home.join(".codex").join("bin").join("codex"));
+         extra.push(home.join(".npm-global").join("bin").join("codex"));
+     }
+     extra.push(PathBuf::from("/opt/homebrew/bin/codex"));
+     extra.push(PathBuf::from("/usr/local/bin/codex"));
++    #[cfg(windows)]
++    {
++        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
++            && local.is_absolute()
++        {
++            extra.push(local.join("Programs/OpenAI/Codex/bin/codex.exe"));
++        }
++        // Filter *before* version probes. A desktop update replaces its private
++        // binaries and Windows cannot unlink a running app-server. Explicit
++        // CODEX_EXECUTABLE overrides above remain authoritative.
++        crate::executable::find_on_paths_where("codex", extra, |path| {
++            !desktop_runtime(path)
++                && !path.canonicalize().is_ok_and(|real| desktop_runtime(&real))
++        })
++    }
++    #[cfg(not(windows))]
+     crate::executable::find_on_paths("codex", extra)
++}
++
++#[cfg(windows)]
++fn desktop_runtime(path: &Path) -> bool {
++    let lower = path.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
++    lower.split_once(r"\openai\codex\bin\").is_some_and(|(_, tail)| tail.contains('\\'))
++        || lower.contains(r"\windowsapps\openai.codex_")
++        || lower.contains(r"\windowsapps\openai.chatgpt")
++        || lower.contains(r"\chatgpt\app-")
++        || lower.contains(r"\chatgpt\resources\")
++        || lower.contains(r"\codex\resources\")
+ }
+ 
+ fn plain_executable(path: PathBuf) -> PathBuf {
+@@ -251,7 +283,7 @@
+                 "codex (searched PATH, the login shell's PATH, ~/.local/bin, \
+                  ~/.codex/bin, ~/.npm-global/bin, /opt/homebrew/bin, /usr/local/bin, \
+                  and fnm/nvm/volta/pnpm/bun install dirs; Windows also checks USERPROFILE \
+-                 and explicit NVM_SYMLINK/VOLTA_HOME/PNPM_HOME; set CODEX_EXECUTABLE \
++                 and the standalone CLI. Install Codex in Settings > Providers or set CODEX_EXECUTABLE \
+                  to override)"
+                     .into(),
+             )
+diff --git a/crates/harness/tests/codex_availability.rs b/crates/harness/tests/codex_availability.rs
+--- a/crates/harness/tests/codex_availability.rs
++++ b/crates/harness/tests/codex_availability.rs
+@@ -9,7 +9,35 @@
+     let Ok(expected) = std::env::var("CODEX_AVAILABILITY_EXPECTED") else {
+         return;
+     };
+-    assert_eq!(CodexHarness::new().installed(), expected == "true");
++    // The resolver also reads the registry's machine and user PATH values.
++    // Redirect those roots in this disposable child only to a read-only key
++    // with no Environment subkeys. No registry values are modified.
++    use windows_sys::Win32::System::Registry::{
++        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegOpenKeyExW,
++        RegOverridePredefKey,
++    };
++    let mut root = std::ptr::null_mut();
++    unsafe {
++        assert_eq!(
++            RegOpenKeyExW(
++                HKEY_CURRENT_USER,
++                windows_sys::w!(r"Software\Classes"),
++                0,
++                KEY_READ,
++                &mut root,
++            ),
++            0
++        );
++        assert_eq!(RegOverridePredefKey(HKEY_LOCAL_MACHINE, root), 0);
++        assert_eq!(RegOverridePredefKey(HKEY_CURRENT_USER, root), 0);
++    }
++    let installed = CodexHarness::new().installed();
++    unsafe {
++        RegOverridePredefKey(HKEY_CURRENT_USER, std::ptr::null_mut());
++        RegOverridePredefKey(HKEY_LOCAL_MACHINE, std::ptr::null_mut());
++        RegCloseKey(root);
++    }
++    assert_eq!(installed, expected == "true");
+ }
+ 
+ fn probe(path: &Path, nvm: Option<&Path>, override_path: Option<&Path>, expected: bool) {
+@@ -61,6 +89,42 @@
+ }
+ 
+ #[test]
++fn moon_finds_standalone_without_path_and_skips_desktop_runtime() {
++    let dir = tempfile::tempdir().unwrap();
++    let desktop = dir.path().join("Local/OpenAI/Codex/bin/123abcd");
++    std::fs::create_dir_all(&desktop).unwrap();
++    let private = desktop.join("codex.exe");
++    std::fs::write(&private, b"MZ").unwrap();
++    probe(&desktop, None, None, false);
++    probe(&desktop, None, Some(&private), true);
++    let bin = dir.path().join(".codex/packages/standalone/current/bin");
++    std::fs::create_dir_all(&bin).unwrap();
++    std::fs::write(bin.join("codex.exe"), b"MZ").unwrap();
++    probe_with_extra(
++        &desktop,
++        None,
++        None,
++        &[("USERPROFILE", dir.path().into())],
++        true,
++    );
++}
++
++#[test]
++fn moon_finds_windows_standalone_before_a_path_refresh() {
++    let dir = tempfile::tempdir().unwrap();
++    let bin = dir.path().join("Programs/OpenAI/Codex/bin");
++    std::fs::create_dir_all(&bin).unwrap();
++    std::fs::write(bin.join("codex.exe"), b"MZ").unwrap();
++    probe_with_extra(
++        dir.path(),
++        None,
++        None,
++        &[("LOCALAPPDATA", dir.path().into())],
++        true,
++    );
++}
++
++#[test]
+ fn codex_availability_honors_native_override() {
+     let dir = tempfile::tempdir().unwrap();
+     let exe = dir.path().join("custom.exe");
+diff --git a/crates/launch/src/lib.rs b/crates/launch/src/lib.rs
+--- a/crates/launch/src/lib.rs
++++ b/crates/launch/src/lib.rs
+@@ -71,6 +71,15 @@
+ 
+ pub fn launch(config: &LaunchConfig, app_exe: &Path) -> std::io::Result<Child> {
+     let mut command = engine_command(app_exe);
++    // A Windows process pins its working directory. The detached engine must
++    // outlive the terminal or desktop app that launched it without keeping
++    // that app's old install directory open. Preserve relative data roots.
++    #[cfg(windows)]
++    if config.data_dir.is_absolute()
++        && let Some(dir) = app_exe.parent().filter(|dir| dir.is_absolute())
++    {
++        command.current_dir(dir);
++    }
+     command
+         .env(MANAGED_ENV, "1")
+         .env(APP_ENV, app_path(app_exe))
+diff --git a/apps/zgx/src/main.rs b/apps/zgx/src/main.rs
+--- a/apps/zgx/src/main.rs
++++ b/apps/zgx/src/main.rs
+@@ -224,6 +224,15 @@
+             #[cfg(target_os = "linux")]
+             zeron_cli::Launch::Appshot => return Err("Appshots from the command line aren't in this app yet".into()),
+         }
++    }
++    // The CLI has already handled its project-relative arguments. When launched
++    // normally, avoid pinning a parent application's versioned directory.
++    #[cfg(all(windows, feature = "beta"))]
++    if argv.len() == 1
++        && let Ok(exe) = std::env::current_exe()
++        && let Some(dir) = exe.parent()
++    {
++        let _ = std::env::set_current_dir(dir);
+     }
+     // A packaged release runs from its bundled `ui/` folder (never the build
+     // runner's `CARGO_MANIFEST_DIR`). If the folder is missing — e.g. a

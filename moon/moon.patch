@@ -728,10 +728,10 @@ index e4aa961..bc12e71 100644
      dirs
  }
 diff --git a/apps/zgx/src/main.rs b/apps/zgx/src/main.rs
-index 7ba2d42..2e7d889 100644
+index 7ba2d42..5d50ab8 100644
 --- a/apps/zgx/src/main.rs
 +++ b/apps/zgx/src/main.rs
-@@ -39,6 +39,11 @@ mod quit_prompt;
+@@ -39,6 +39,13 @@ mod quit_prompt;
  mod relaunch;
  mod session_home;
  mod sessions;
@@ -739,11 +739,13 @@ index 7ba2d42..2e7d889 100644
 +#[cfg(windows)]
 +mod moon_update;
 +#[cfg(windows)]
++mod moon_local;
++#[cfg(windows)]
 +mod moon_startup;
  mod settings;
  #[cfg(target_os = "macos")]
  mod system_sound;
-@@ -131,7 +136,9 @@ use zgx_desktop::{
+@@ -131,7 +138,9 @@ use zgx_desktop::{
  };
  use zgx_script::{ScriptHost, Shared, Value};
  
@@ -754,7 +756,7 @@ index 7ba2d42..2e7d889 100644
  
  const ONBOARDING_SIZE: (f64, f64) = (680., 500.);
  
-@@ -163,6 +170,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+@@ -163,6 +172,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
      #[cfg(unix)]
      raise_open_files();
      let argv: Vec<String> = std::env::args().collect();
@@ -765,7 +767,7 @@ index 7ba2d42..2e7d889 100644
      if argv.get(1).map(String::as_str) == Some("terminal-bridge") {
          std::process::exit(terminal::bridge(&argv[2..]));
      }
-@@ -258,7 +269,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+@@ -258,7 +271,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
      }
      if matches!(screen, Screen::Intro) && !asked_for_intro {
          let session = auth::session_exists();
@@ -775,7 +777,7 @@ index 7ba2d42..2e7d889 100644
              Opening::Intro => {}
              Opening::Welcome => WELCOME.store(true, std::sync::atomic::Ordering::Relaxed),
              Opening::Setup => screen = Screen::Onboarding,
-@@ -277,7 +289,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+@@ -277,7 +291,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
      }
      if cfg!(feature = "beta") {
          application = application
@@ -784,7 +786,7 @@ index 7ba2d42..2e7d889 100644
              .on_application_event(|event, _| {
                  if let zgx_desktop::ApplicationEvent::OpenUrls(urls) = event {
                      for url in urls {
-@@ -306,7 +318,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+@@ -306,7 +320,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
          }
      })?;
      if !relaunch::asked() {
@@ -793,15 +795,20 @@ index 7ba2d42..2e7d889 100644
 +        let pending = moon_update::pending();
 +        #[cfg(not(windows))]
 +        let pending = false;
-+        let _idle = quit_prompt::after_quit(pending);
 +        #[cfg(windows)]
-+        if pending && _idle {
-+            moon_update::install_on_quit();
++        let restart = moon_update::restart_requested();
++        #[cfg(not(windows))]
++        let restart = false;
++        let _idle = quit_prompt::after_quit(pending, restart);
++        #[cfg(windows)]
++        if !(pending && _idle && moon_update::install_on_quit()) && restart {
++            // A chat or CLI may have started after the first idle check.
++            relaunch::ask(|| {});
 +        }
      }
      zeron_voice::release_models();
      about::install_on_quit();
-@@ -677,6 +697,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
+@@ -677,6 +704,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
          github::install(cx, &host);
          cloud::install(cx, &host);
          sessions::install(cx, &host);
@@ -809,19 +816,21 @@ index 7ba2d42..2e7d889 100644
          updates::install(&host);
          projects::install(&host);
          files::install(cx, &host);
-@@ -692,6 +713,11 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
+@@ -692,6 +720,13 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
          settings::install(cx, &host);
          fonts::install(&host);
          about::install(cx, &host);
 +        #[cfg(windows)]
 +        if entry == "app.luau" {
-+            moon_update::install(&host);
++            let windows = cx.windows.clone();
++            moon_update::install(&host, move || windows.quit());
 +            moon_startup::install(&host);
++            moon_local::install(&host);
 +        }
          links::install(&host);
          themes::install(cx, &host);
      }
-@@ -891,16 +917,18 @@ fn serve_with(
+@@ -891,16 +926,18 @@ fn serve_with(
              told.set(Value::from(if square { 0. } else { radius.get() }));
          })
      });
@@ -842,7 +851,7 @@ index 7ba2d42..2e7d889 100644
          }
      });
      handle
-@@ -1038,7 +1066,7 @@ fn onboarding_window() -> WindowOptions {
+@@ -1038,7 +1075,7 @@ fn onboarding_window() -> WindowOptions {
  fn main_window() -> WindowOptions {
      placed(WindowOptions {
          min_size: Some((760., 500.)),
@@ -851,7 +860,7 @@ index 7ba2d42..2e7d889 100644
          ..zeron_window(1240., 820.)
      })
  }
-@@ -2614,7 +2642,7 @@ mod bundled_ui_tests {
+@@ -2614,7 +2651,7 @@ mod bundled_ui_tests {
              &["engine"][..],
              &["--safe-mode"][..],
              &["--verify-package"][..],
@@ -1025,7 +1034,7 @@ index 1200769..6fbe111 100644
      "projects.clone",
      "projects.delete",
 diff --git a/apps/zgx/src/quit_prompt.rs b/apps/zgx/src/quit_prompt.rs
-index 568c8d4..8a4388b 100644
+index 568c8d4..df95fa8 100644
 --- a/apps/zgx/src/quit_prompt.rs
 +++ b/apps/zgx/src/quit_prompt.rs
 @@ -78,9 +78,15 @@ pub fn decide(check: &Json, ask: impl FnOnce(usize) -> Choice) -> Option<Json> {
@@ -1033,20 +1042,20 @@ index 568c8d4..8a4388b 100644
  }
  
 -pub fn after_quit() {
-+fn idle_for_update(check: &Json) -> bool {
++pub(crate) fn idle_for_update(check: &Json) -> bool {
 +    check["keepRunning"].is_boolean() && check["working"].as_u64() == Some(0)
 +}
 +
 +// A ready update may ask an idle engine to stand down even when background
 +// chats are enabled. Never interrupt work or infer idleness from a failed RPC.
-+pub fn after_quit(pending_update: bool) -> bool {
++pub fn after_quit(pending_update: bool, restart: bool) -> bool {
      let Some((port, data_dir)) = crate::engine::get().ipc_endpoint() else {
 -        return;
 +        return false;
      };
      let call = |method: &str, params: Json| {
          crate::engine::rpc::call_blocking(port, &data_dir, method, params, Duration::from_secs(5))
-@@ -89,16 +95,35 @@ pub fn after_quit() {
+@@ -89,16 +95,36 @@ pub fn after_quit() {
          Ok(check) => check,
          Err(error) => {
              eprintln!("zeron-zgx: quit: the engine didn't say what's running ({error}); it keeps running");
@@ -1058,6 +1067,7 @@ index 568c8d4..8a4388b 100644
 -    let Some(quitting) = decide(&check, |working| ask(&words, working)) else {
 -        return;
 +    let idle = pending_update && idle_for_update(&check);
++    if restart && !idle { return false; }
 +    let quitting = if idle {
 +        json!({ "stopWork": false })
 +    } else if let Some(choice) = decide(&check, |working| ask(&words, working)) {
@@ -1413,7 +1423,7 @@ index 37afe97..c385ec8 100644
      let s = |v: &str| Value::from(v);
      let para = "The layout pass runs first and measures each row, then the paint pass draws what changed; a long reply wraps over several lines at the chat's width, as a real one does, with a list and some code after it.";
 diff --git a/apps/zgx/src/transparency.rs b/apps/zgx/src/transparency.rs
-index 2961bad..04b8b33 100644
+index 2961bad..3b76bc4 100644
 --- a/apps/zgx/src/transparency.rs
 +++ b/apps/zgx/src/transparency.rs
 @@ -6,6 +6,14 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
@@ -1431,12 +1441,11 @@ index 2961bad..04b8b33 100644
          shared.set(Value::Bool(windows::reduced()));
          let (tell, mut heard) = zgx::task::latest::<bool>();
          std::thread::spawn(move || windows::watch(|reduced| tell.send(reduced)));
-@@ -19,9 +27,59 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
+@@ -19,9 +27,92 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
      let _ = (cx, shared, Value::Nil);
  }
  
-+// Only used by the main app. When Windows supplies acrylic, ZGX alone
-+// manages it. The extra path is event-driven and never changes OS settings.
++// Main window only. No system settings are modified.
 +pub fn follow_override(cx: &WindowContext, host: &ScriptHost) -> Option<zgx::reactive::Effect> {
 +    #[cfg(not(windows))]
 +    {
@@ -1445,31 +1454,65 @@ index 2961bad..04b8b33 100644
 +    }
 +    #[cfg(windows)]
 +    {
++        // Windows can temporarily drop the accent while recreating a swap
++        // chain. Cover the client immediately and only expose it once the
++        // native backdrop is re-established. One trailing timer per burst.
++        use std::{cell::Cell, rc::Rc, time::Duration};
 +        let requested = host.shared("window.request_blur", false).signal();
++        let acrylic = host.shared("window.request_acrylic", false).signal();
 +        let accepted = host.shared("window.legacy_blur", false);
++        let covered = host.shared("window.glass_cover", true);
 +        let window = cx.window.clone();
 +        let ready = cx.window_info.ready.clone();
 +        let bounds = cx.window_info.bounds.clone();
++        let fullscreen = cx.window_info.fullscreen.clone();
++        let maximized = cx.maximized.clone();
++        let focused = cx.ui.observe_window_active();
++        let tasks = cx.tasks.clone();
++        let latest = Rc::new(Cell::new(None));
++        let mut previous = None;
 +        let mut active = None;
 +        Some(cx.ui.runtime.effect(move || {
-+            if !ready.get() {
++            let size = bounds.get().size;
++            let force = matches!(requested.get(), Value::Bool(true));
++            let ordinary = matches!(acrylic.get(), Value::Bool(true));
++            let state = (ready.get(), size, focused.get(), fullscreen.get(), maximized.get(), force, ordinary);
++            if previous.replace(state) == Some(state) {
++                return; // moving the window without resizing it
++            }
++            covered.set(Value::Bool(true));
++            if !state.0 {
 +                active = None;
 +                accepted.set(Value::Bool(false));
-+                return;
-+            }
-+            if matches!(requested.get(), Value::Bool(true)) {
-+                if active.is_none() {
-+                    let size = bounds.with_untracked(|b| b.size);
-+                    active = windows::enable_blur(size);
-+                }
-+            } else if let Some(hwnd) = active.take() {
++            } else if !force && let Some(hwnd) = active.take() {
 +                windows::disable_blur(hwnd);
-+                // Reset the renderer's cached accent before restoring its
-+                // regular material, including on a live OS preference change.
 +                window.set_glass(None);
 +                window.set_glass(Some(crate::zeron_glass()));
 +            }
-+            accepted.set(Value::Bool(active.is_some()));
++            if state.0 && force && active.is_none() {
++                active = windows::enable_blur(size);
++                accepted.set(Value::Bool(active.is_some()));
++            }
++            if latest.replace(Some(state)).is_some() {
++                return;
++            }
++            let pending = latest.clone();
++            let cover = covered.clone();
++            let legacy = accepted.clone();
++            tasks.spawn(async move {
++                loop {
++                    let last = pending.get();
++                    zgx::timer::sleep(Duration::from_millis(240)).await;
++                    if pending.get() != last { continue; }
++                    let Some((available, size, focused, _, _, force, ordinary)) = pending.take() else { return };
++                    if available && focused && (force || ordinary) {
++                        let ok = windows::refresh_accent(size, force);
++                        if force { legacy.set(Value::Bool(ok)); }
++                        if ok { cover.set(Value::Bool(false)); }
++                    }
++                    return;
++                }
++            });
 +        }))
 +    }
 +}
@@ -1492,7 +1535,7 @@ index 2961bad..04b8b33 100644
      use windows_sys::Win32::System::Registry::{
          HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, KEY_QUERY_VALUE, REG_NOTIFY_CHANGE_LAST_SET, RRF_RT_REG_DWORD, RegCloseKey, RegGetValueW,
          RegNotifyChangeKeyValue, RegOpenKeyExW,
-@@ -31,6 +89,166 @@ mod windows {
+@@ -31,6 +122,180 @@ mod windows {
          s.encode_utf16().chain(std::iter::once(0)).collect()
      }
  
@@ -1572,12 +1615,15 @@ index 2961bad..04b8b33 100644
 +    }
 +
 +    fn set_blur(hwnd: HWND, enable: bool, set: Composition) -> bool {
++        accent(hwnd, if enable { 3 } else { 0 }, set)
++    }
++
++    fn accent(hwnd: HWND, state: u32, set: Composition) -> bool {
 +        const WCA_ACCENT_POLICY: u32 = 19;
-+        const BLUR_BEHIND: u32 = 3;
 +        let mut accent = Accent {
-+            state: if enable { BLUR_BEHIND } else { 0 },
++            state,
 +            flags: 0,
-+            tint: 0,
++            tint: if state == 4 { 0x0100_0000 } else { 0 },
 +            animation: 0,
 +        };
 +        let mut attr = Attribute {
@@ -1593,14 +1639,25 @@ index 2961bad..04b8b33 100644
 +        }
 +    }
 +
-+    pub fn enable_blur(size: (u32, u32)) -> Option<HWND> {
-+        let set = composition()?;
++    fn main_window(size: (u32, u32)) -> Option<HWND> {
 +        let mut search = Candidate { size, found: None };
 +        // SAFETY: synchronous enumeration on our own UI thread.
 +        unsafe {
 +            EnumThreadWindows(GetCurrentThreadId(), Some(find_window), (&mut search as *mut Candidate) as LPARAM);
 +        }
-+        let hwnd = search.found?;
++        search.found
++    }
++
++    pub fn refresh_accent(size: (u32, u32), force: bool) -> bool {
++        let (Some(hwnd), Some(set)) = (main_window(size), composition()) else { return false };
++        // Match ZGX's plain acrylic on Windows, or use the user's legacy
++        // blur override. Reapply directly, since ZGX caches the old accent.
++        accent(hwnd, if force { 3 } else { 4 }, set)
++    }
++
++    pub fn enable_blur(size: (u32, u32)) -> Option<HWND> {
++        let set = composition()?;
++        let hwnd = main_window(size)?;
 +        if !set_blur(hwnd, true, set) {
 +            return None;
 +        }
@@ -2068,10 +2125,18 @@ index a038795..bad45ef 100644
  ui.command { id = "levels", run = function() D.levels:set({ 1, 0.5, 0 }) end }
  ui.command { id = "starting", run = function() D.state:set({ serial = serial, phase = "starting", target = "main" }) end }
 diff --git a/apps/zgx/ui/ds/composer.luau b/apps/zgx/ui/ds/composer.luau
-index 8514b1f..c6f3184 100644
+index 8514b1f..490ea35 100644
 --- a/apps/zgx/ui/ds/composer.luau
 +++ b/apps/zgx/ui/ds/composer.luau
-@@ -19,11 +19,14 @@ local ask = require("@self/composer_ask")
+@@ -8,6 +8,7 @@ local ModelPicker = require("@self/model_picker")
+ local Switch = require("@self/switch")
+ local Menu = require("@self/menu")
+ local IconButton = require("@self/icon_button").IconButton
++local StopGlyph = require("@self/icon_button").StopGlyph
+ local status = require("@self/status")
+ local markdown = require("@self/markdown_edit")
+ local material = require("@self/material")
+@@ -19,11 +20,14 @@ local ask = require("@self/composer_ask")
  local mentions = require("@self/composer_mentions")
  local locale = require("@self/locale")
  local Tooltip = require("@self/tooltip")
@@ -2087,7 +2152,7 @@ index 8514b1f..c6f3184 100644
  local ComposerMotion = require("@self/composer_motion")
  local EditorMenu = require("@self/editor_menu")
  local ComposerAtoms = require("@self/composer_atoms")
-@@ -70,6 +73,8 @@ export type Props = {
+@@ -70,6 +74,8 @@ export type Props = {
  	on_sizes: ((sizes: Sizes) -> ())?,
  	value: State<string>,
  	placeholder: (string | Message)?,
@@ -2096,7 +2161,7 @@ index 8514b1f..c6f3184 100644
  	send_with: (() -> string)?,
  	keep: string?,
  	expanded: (boolean | () -> boolean)?,
-@@ -79,6 +84,7 @@ export type Props = {
+@@ -79,6 +85,7 @@ export type Props = {
  	access_auto: (() -> boolean)?,
  	plan: State<boolean>?,
  	model: State<string?>,
@@ -2104,7 +2169,15 @@ index 8514b1f..c6f3184 100644
  	effort: State<string?>,
  	fast: State<boolean>?,
  	options: State<{ [string]: string }>?,
-@@ -104,7 +110,8 @@ export type Props = {
+@@ -91,6 +98,7 @@ export type Props = {
+ 	account_group: ((harness: string, provider: string?) -> ModelPicker.AccountGroup?)?,
+ 	on_account: ((harness: string, id: string) -> ())?,
+ 	on_accounts_open: (() -> ())?,
++	on_refresh_models: (() -> ())?,
+ 	context: (number | () -> number)?,
+ 	usage: (() -> Usage?)?,
+ 	over_art: (() -> boolean)?,
+@@ -104,7 +112,8 @@ export type Props = {
  	on_reach: ((reach: string) -> ())?,
  	reach: State<string?>?,
  	reach_default: (() -> string?)?,
@@ -2114,7 +2187,7 @@ index 8514b1f..c6f3184 100644
  	on_stop: (() -> ())?,
  	on_escape: (() -> boolean)?,
  	on_attach: (() -> ())?,
-@@ -959,7 +966,7 @@ return ui.component(function(props: Props): Node
+@@ -959,7 +968,7 @@ return ui.component(function(props: Props): Node
  		end
  		value:set("")
  	end
@@ -2123,7 +2196,7 @@ index 8514b1f..c6f3184 100644
  		if spoken and spoken.before_send() then
  			return
  		end
-@@ -975,7 +982,7 @@ return ui.component(function(props: Props): Node
+@@ -975,7 +984,7 @@ return ui.component(function(props: Props): Node
  			return
  		end
  		if props.on_send then
@@ -2132,7 +2205,7 @@ index 8514b1f..c6f3184 100644
  		end
  		value:set("")
  	end
-@@ -1045,6 +1052,7 @@ return ui.component(function(props: Props): Node
+@@ -1045,6 +1054,7 @@ return ui.component(function(props: Props): Node
  			cargo = has_cargo(),
  			asking = asking(),
  			dictating = dictating(),
@@ -2140,7 +2213,7 @@ index 8514b1f..c6f3184 100644
  			multiline = Draft.multiline(value),
  		}
  	end
-@@ -1084,6 +1092,12 @@ return ui.component(function(props: Props): Node
+@@ -1084,6 +1094,12 @@ return ui.component(function(props: Props): Node
  	local editor_width = ui.computed(function(): Length
  		local g = frame_geometry:get()
  		local dest = transition.destination:get()
@@ -2153,7 +2226,7 @@ index 8514b1f..c6f3184 100644
  		local live = if math.abs(g.text.left - dest.text.left) > 0.01
  			or math.abs(g.text.right - dest.text.right) > 0.01
  			then pill_w:get()
-@@ -1103,6 +1117,31 @@ return ui.component(function(props: Props): Node
+@@ -1103,6 +1119,31 @@ return ui.component(function(props: Props): Node
  		end
  	end
  
@@ -2185,7 +2258,7 @@ index 8514b1f..c6f3184 100644
  	local attach = ui.show(dictating, Button {
  		tone = "secondary",
  		shape = "pill",
-@@ -1119,7 +1158,7 @@ return ui.component(function(props: Props): Node
+@@ -1119,7 +1160,7 @@ return ui.component(function(props: Props): Node
  		label = locale.t("ds.composer.attach"),
  		disabled = disabled,
  		on_click = props.on_attach,
@@ -2194,7 +2267,7 @@ index 8514b1f..c6f3184 100644
  	})
  	local function side(): string
  		local below = props.menus_below
-@@ -1208,7 +1247,9 @@ return ui.component(function(props: Props): Node
+@@ -1208,7 +1249,9 @@ return ui.component(function(props: Props): Node
  		end
  		if next ~= level then
  			burst_steps += 1
@@ -2205,7 +2278,7 @@ index 8514b1f..c6f3184 100644
  				next = level
  			end
  		end
-@@ -1285,6 +1326,7 @@ return ui.component(function(props: Props): Node
+@@ -1285,6 +1328,7 @@ return ui.component(function(props: Props): Node
  	local model = ui.presence(side, function(at: string): Node
  		return ModelPicker {
  			model = props.model,
@@ -2213,7 +2286,24 @@ index 8514b1f..c6f3184 100644
  			effort = props.effort,
  			fast = props.fast,
  			options = props.options,
-@@ -1367,7 +1409,7 @@ return ui.component(function(props: Props): Node
+@@ -1297,6 +1341,7 @@ return ui.component(function(props: Props): Node
+ 			account_group = props.account_group,
+ 			on_account = props.on_account,
+ 			on_accounts_open = props.on_accounts_open,
++			on_refresh_models = props.on_refresh_models,
+ 			placement = { side = at, align = "end", offset = 6 },
+ 			open_with = props.open_model,
+ 			showing = props.model_open,
+@@ -1343,7 +1388,7 @@ return ui.component(function(props: Props): Node
+ 		icon = true,
+ 		label = locale.t("ds.composer.stop_dictating"),
+ 		on_click = props.on_dictate,
+-		ui.div { w = 10, h = 10, rounded = ui.raw(3, "the stop glyph's corner"), bg = "$accent.text" },
++		StopGlyph("$accent.text"),
+ 	}, Button {
+ 		tone = "ghost",
+ 		shape = "pill",
+@@ -1367,7 +1412,7 @@ return ui.component(function(props: Props): Node
  			end,
  			on_press = if spoken then spoken.on_send_press else nil,
  			on_click = send,
@@ -2222,7 +2312,16 @@ index 8514b1f..c6f3184 100644
  		}
  	end
  	local send_button = ui.show(
-@@ -1464,21 +1506,20 @@ return ui.component(function(props: Props): Node
+@@ -1392,7 +1437,7 @@ return ui.component(function(props: Props): Node
+ 		icon = true,
+ 		label = locale.t("ds.composer.stop"),
+ 		on_click = props.on_stop,
+-		ui.div { w = 10, h = 10, rounded = ui.raw(3, "the stop glyph's corner"), bg = "$zeron.primary.text" },
++		StopGlyph("$zeron.primary.text"),
+ 	}
+ 	local function ask_controls(): Node
+ 		return ui.row {
+@@ -1464,21 +1509,20 @@ return ui.component(function(props: Props): Node
  
  	local voice_seconds = ui.use_state(0)
  	if props.dictating then
@@ -2254,7 +2353,7 @@ index 8514b1f..c6f3184 100644
  			end
  		end)
  	end
-@@ -1486,6 +1527,46 @@ return ui.component(function(props: Props): Node
+@@ -1486,6 +1530,46 @@ return ui.component(function(props: Props): Node
  		local s = voice_seconds:get()
  		return `{s // 60}:{string.format("%02d", s % 60)}`
  	end
@@ -2301,7 +2400,7 @@ index 8514b1f..c6f3184 100644
  	local function voice_track(): Node
  		local track_w = ui.ref()
  		return ui.div {
-@@ -1493,11 +1574,8 @@ return ui.component(function(props: Props): Node
+@@ -1493,11 +1577,8 @@ return ui.component(function(props: Props): Node
  			left = presented(function(g) return g.controls.voice.left end),
  			right = presented(function(g) return g.controls.voice.right end),
  			bottom = presented(function(g) return g.controls.voice.bottom end),
@@ -2315,7 +2414,7 @@ index 8514b1f..c6f3184 100644
  			ui.presence(function(): string?
  				return if dictating() then `on:{ui.theme.current:get()}` else nil
  			end, function(_k: string): Node
-@@ -1509,20 +1587,7 @@ return ui.component(function(props: Props): Node
+@@ -1509,20 +1590,7 @@ return ui.component(function(props: Props): Node
  					w = function(): number
  						return track_w.width or 0
  					end,
@@ -2337,7 +2436,7 @@ index 8514b1f..c6f3184 100644
  					if spoken and spoken.levels and spoken.phase then VoiceWave { levels = spoken.levels, phase = spoken.phase } else ui.div {
  						grow = 1,
  						h = 16,
-@@ -1531,16 +1596,6 @@ return ui.component(function(props: Props): Node
+@@ -1531,16 +1599,6 @@ return ui.component(function(props: Props): Node
  						shader_clock = true,
  						shader_params = { ui.theme.get("zeron.composer.voice.ink"), { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
  					},
@@ -2354,7 +2453,7 @@ index 8514b1f..c6f3184 100644
  				}
  			end, {
  				enter = { opacity = { 0, 1 }, x = { 40, 0 }, duration = 320, ease = "out(3)" },
-@@ -1626,8 +1681,12 @@ return ui.component(function(props: Props): Node
+@@ -1626,8 +1684,12 @@ return ui.component(function(props: Props): Node
  			local q = question()
  			if q then
  				return `question:{q.text}:{q.page or 1}:{if q.multi then 1 else 0}`
@@ -2369,7 +2468,7 @@ index 8514b1f..c6f3184 100644
  			end
  			return nil
  		end, function(key: string): Node
-@@ -1653,12 +1712,62 @@ return ui.component(function(props: Props): Node
+@@ -1653,12 +1715,62 @@ return ui.component(function(props: Props): Node
  		cargo_strip,
  	}
  
@@ -2432,7 +2531,7 @@ index 8514b1f..c6f3184 100644
  		local own = props.placeholder :: any
  		if own == nil then
  			return locale.s("ds.composer.placeholder.default")
-@@ -1919,8 +2028,19 @@ return ui.component(function(props: Props): Node
+@@ -1919,8 +2031,19 @@ return ui.component(function(props: Props): Node
  						return true
  					end
  					if m.keys(e) then
@@ -2454,7 +2553,7 @@ index 8514b1f..c6f3184 100644
  					local q = question()
  					if q then
  						local d = string.match(e.key, "^(%d)$")
-@@ -1951,7 +2071,15 @@ return ui.component(function(props: Props): Node
+@@ -1951,7 +2074,15 @@ return ui.component(function(props: Props): Node
  						end
  						return false
  					end
@@ -2471,7 +2570,7 @@ index 8514b1f..c6f3184 100644
  					if e.key == "Enter" and not e.shift and not enter_breaks then
  						if e.cmd and not has_text() and not has_cargo() and props.queue and props.on_queue_send then
  							local list = props.queue:peek()
-@@ -1985,6 +2113,16 @@ return ui.component(function(props: Props): Node
+@@ -1985,6 +2116,16 @@ return ui.component(function(props: Props): Node
  					return false
  				end,
  			}, { takes_paste = props.on_paste_image ~= nil or props.on_files ~= nil })),
@@ -2488,7 +2587,7 @@ index 8514b1f..c6f3184 100644
  		},
  		ui.div {
  			absolute = true,
-@@ -1994,7 +2132,11 @@ return ui.component(function(props: Props): Node
+@@ -1994,7 +2135,11 @@ return ui.component(function(props: Props): Node
  				return not asking()
  			end, attach),
  		},
@@ -2500,7 +2599,7 @@ index 8514b1f..c6f3184 100644
  		ui.row {
  			on_resize = measure(trailing_seen, "w"),
  			absolute = true,
-@@ -2272,7 +2414,7 @@ return ui.component(function(props: Props): Node
+@@ -2272,7 +2417,7 @@ return ui.component(function(props: Props): Node
  				if props.usage
  					then ui.show(function(): boolean
  						local u = (props.usage :: () -> Usage?)()
@@ -2615,6 +2714,74 @@ index 0ec3e3d..e99acd3 100644
  			},
  		},
  	}
+diff --git a/apps/zgx/ui/ds/dropdown.luau b/apps/zgx/ui/ds/dropdown.luau
+index 20b55a0..a5572fc 100644
+--- a/apps/zgx/ui/ds/dropdown.luau
++++ b/apps/zgx/ui/ds/dropdown.luau
+@@ -17,6 +17,7 @@ local EditorMenu = require("@self/editor_menu")
+ 
+ export type Item = {
+ 	value: string,
++	search_id: string?,
+ 	label: string,
+ 	mark: Mark.Name?,
+ 	svg: string?,
+@@ -314,6 +315,14 @@ return ui.component(function(props: Props): Node
+ 		if by_name(item, q) then
+ 			return true
+ 		end
++		if item.search_id then
++			-- Providers use different separators in display names and API IDs.
++			local key = string.gsub(q, "[%s%._%-]", "")
++			if key ~= "" then
++				local canonical = string.gsub(string.lower(item.search_id .. " " .. item.label), "[%s%._%-]", "")
++				if string.find(canonical, key, 1, true) then return true end
++			end
++		end
+ 		local hint = item.hint
+ 		if not hint then
+ 			return false
+@@ -690,7 +699,10 @@ return ui.component(function(props: Props): Node
+ 	local leading: Child = nil
+ 	if props.mark then
+ 		local glyph = TRIGGER[tone].glyph
+-		leading = ui.row {
++		-- An empty row still gets the trigger gap, shifting iconless labels.
++		leading = ui.show(function()
++			return chosen_mark() ~= nil or chosen_svg() ~= ""
++		end, ui.row {
+ 			shrink = 0,
+ 			ui.show(function()
+ 				return chosen_mark() ~= nil
+@@ -708,7 +720,7 @@ return ui.component(function(props: Props): Node
+ 				end
+ 				return AgentMark { label = seed :: string, seed = seed, icon = code, size = glyph, bare = true }
+ 			end),
+-		}
++		})
+ 	elseif props.icon then
+ 		leading = Icon { name = props.icon, size = TRIGGER[tone].glyph }
+ 	else
+diff --git a/apps/zgx/ui/ds/icon_button.luau b/apps/zgx/ui/ds/icon_button.luau
+index 4cd8374..a9af208 100644
+--- a/apps/zgx/ui/ds/icon_button.luau
++++ b/apps/zgx/ui/ds/icon_button.luau
+@@ -101,4 +101,15 @@ function M.IconButton(props: Props): Node
+ 	return ui.button(p)
+ end
+ 
++-- Draw inside the whole button. Rounding a separate child at fractional
++-- display scales can shift its center relative to the circular background.
++function M.StopGlyph(color: string): Node
++	return ui.canvas {
++		w_full = true, h_full = true, shrink = 0, pointer_events = "none",
++		draw = function(c, w, h)
++			c:rect((w - 10) / 2, (h - 10) / 2, 10, 10, color, 3)
++		end,
++	}
++end
++
+ return M
 diff --git a/apps/zgx/ui/ds/icon_svgs.luau b/apps/zgx/ui/ds/icon_svgs.luau
 index 3cc62a1..76b8537 100644
 --- a/apps/zgx/ui/ds/icon_svgs.luau
@@ -2735,31 +2902,111 @@ index 5438fe0..cc146ca 100644
  	props.gap = "$space.2"
  	props.rounded = M.row_radius()
 diff --git a/apps/zgx/ui/ds/model_picker.luau b/apps/zgx/ui/ds/model_picker.luau
-index 36eb55c..0c45dd7 100644
+index 36eb55c..e4c2554 100644
 --- a/apps/zgx/ui/ds/model_picker.luau
 +++ b/apps/zgx/ui/ds/model_picker.luau
-@@ -45,6 +45,7 @@ export type Props = {
+@@ -28,6 +28,9 @@ export type Model = {
+ 	fast: boolean?,
+ 	options: { Option }?,
+ 	default: boolean?,
++	moon_id: string?,
++	moon_key: string?,
++	moon_detail: string?,
+ }
+ export type Account = {
+ 	id: string,
+@@ -44,7 +47,9 @@ export type Props = {
+ 	account_group: ((harness: string, provider: string?) -> AccountGroup?)?,
  	on_account: ((harness: string, id: string) -> ())?,
  	on_accounts_open: (() -> ())?,
++	on_refresh_models: (() -> ())?,
  	model: State<string?>,
 +	on_model_pick: ((string) -> ())?,
  	effort: State<string?>,
  	fast: State<boolean>?,
  	options: State<{ [string]: string }>?,
-@@ -850,9 +851,13 @@ return ui.component(function(props: Props): Node
+@@ -274,12 +279,20 @@ return ui.component(function(props: Props): Node
+ 		props.options:set(now)
+ 	end
+ 	local favorites: State<{ [string]: boolean }> = props.favorites or FAVORITES
++	local function favorite_key(value: string): string
++		local m = by_id:get()[value]
++		return if m and m.moon_key then m.moon_key else value
++	end
+ 	local function starred(value: string): boolean
+-		return favorites:get()[value] == true
++		local now = favorites:get()
++		return now[favorite_key(value)] == true or now[value] == true
+ 	end
+ 	local function toggle_star(value: string)
+ 		local now = table.clone(favorites:peek())
+-		now[value] = if now[value] then nil else true
++		local key = favorite_key(value)
++		local remove = now[key] or now[value]
++		now[value] = nil
++		now[key] = if remove then nil else true
+ 		favorites:set(now)
+ 	end
+ 	local tab = ui.use_state(nil :: string?)
+@@ -322,11 +335,12 @@ return ui.component(function(props: Props): Node
+ 			local agent = by_agent[m.harness]
+ 			table.insert(out, {
+ 				value = m.value,
++				search_id = m.value,
+ 				label = m.label,
+ 				mark = if agent then agent.mark else nil,
+ 				svg = if agent then agent.icon else nil,
+ 				svg_seed = m.harness,
+-				hint = if m.provider then m.provider.name else nil,
++				hint = m.moon_detail or (if m.provider then m.provider.name else nil),
+ 				hint_when_found = nil,
+ 			})
+ 		end
+@@ -673,7 +687,7 @@ return ui.component(function(props: Props): Node
+ 			tooltip = Tooltip {
+ 				function(): string
+ 					local a = in_use()
+-					return if a then a.detail else ""
++					return if a then "Account quota · " .. (a.detail or "") else ""
+ 				end,
+ 			},
+ 			context_usage.Ring {
+@@ -850,9 +864,23 @@ return ui.component(function(props: Props): Node
  		end,
  		keep_open = true,
  		on_choose = function(v: string)
+-			props.model:set(v)
 +			local previous = shown_id()
- 			props.model:set(v)
++			local row = by_id:peek()[v]
  			expanded:set(false)
  			tab:set(nil)
++			if not row or row.moon_id then
++				-- Dropdown updates its value before notifying us. Keep the current
++				-- selection until the engine has actually loaded the new model.
++				shown_model:set(previous)
++				if row and row.moon_id and props.on_model_pick then
++					props.on_model_pick("moon-load:" .. row.moon_id)
++				end
++				return
++			end
++			props.model:set(v)
 +			if v ~= previous and props.on_model_pick then
 +				props.on_model_pick(v)
 +			end
  		end,
  		on_escape = function(): boolean
  			if expanded:peek() then
+@@ -882,6 +910,10 @@ return ui.component(function(props: Props): Node
+ 				items = if bottom_up then "end" else "start",
+ 				starred_tab,
+ 				agent_tabs,
++				if props.on_refresh_models then IconButton {
++					icon = "refresh", label = "Refresh models", tooltip = "Refresh models",
++					size = "lg", tone = "quiet", on_click = props.on_refresh_models,
++				} else nil,
+ 			},
+ 		},
+ 		extra = ui.column {
 diff --git a/apps/zgx/ui/ds/motion.luau b/apps/zgx/ui/ds/motion.luau
 index 45691f2..20137e7 100644
 --- a/apps/zgx/ui/ds/motion.luau
@@ -3853,7 +4100,7 @@ index c011786..e8c4b82 100644
  	}
  end
 diff --git a/apps/zgx/ui/screens/chat/composer.luau b/apps/zgx/ui/screens/chat/composer.luau
-index ebaa9ce..01dc433 100644
+index ebaa9ce..3083acc 100644
 --- a/apps/zgx/ui/screens/chat/composer.luau
 +++ b/apps/zgx/ui/screens/chat/composer.luau
 @@ -1,3 +1,4 @@
@@ -3875,25 +4122,41 @@ index ebaa9ce..01dc433 100644
  	device = nil :: string?,
  	project = nil :: string?,
  	branch = nil :: string?,
-@@ -52,8 +55,17 @@ local plugin_default_seen = ui.persist("chat_new_defaults_plugin", 0)
+@@ -52,9 +55,33 @@ local plugin_default_seen = ui.persist("chat_new_defaults_plugin", 0)
  local FIELDS = { "model", "effort", "fast", "options", "access", "plan" }
  local WHERE = { "checkout", "device", "project", "branch" }
  local DRAFTED: { [string]: boolean } = { model = true, effort = true, fast = true, options = true }
 +local MOON_AGENT = "acp.own.local-model"
++local function can_send(m: any): boolean
++	return m.moon_id == nil or m.default == true
++end
++local function missing_local(catalog: any, picked: string?, harness: string?): boolean
++	if not catalog.moon_managed then return false end
++	if picked then harness = string.match(picked, "^([^/]+)/") end
++	if harness ~= MOON_AGENT then return false end
++	for _, m in catalog.models do
++		if m.harness == MOON_AGENT and can_send(m) and (not picked or m.value == picked) then
++			return false
++		end
++	end
++	return true
++end
  local function default_of(models: { any }, harness: string?): any
  	local first = nil
 +	if harness == nil then
 +		for _, m in models do
-+			if m.harness == MOON_AGENT then
++			if m.harness == MOON_AGENT and can_send(m) then
 +				harness = MOON_AGENT
 +				break
 +			end
 +		end
 +	end
  	for _, m in models do
++		if not can_send(m) then continue end
  		local h = harness or m.harness
  		harness = h
-@@ -111,6 +123,12 @@ local function Composer(): Node
+ 		if m.harness == h then
+@@ -111,6 +138,12 @@ local function Composer(): Node
  	local snap = ui.state("chat_composer_snap", 0)
  	local place_snap = ui.state("chat_composer_place_snap", true)
  	local model_open = ui.state("chat_model_open", false)
@@ -3906,7 +4169,7 @@ index ebaa9ce..01dc433 100644
  	local function shown_new(): boolean
  		return form_new:get()
  	end
-@@ -127,10 +145,10 @@ local function Composer(): Node
+@@ -127,10 +160,10 @@ local function Composer(): Node
  	local effort = ui.state("chat_effort", nil :: string?)
  	local fast = ui.state("chat_fast", false)
  	local options = ui.state("chat_options", {} :: { [string]: string })
@@ -3919,7 +4182,55 @@ index ebaa9ce..01dc433 100644
  	local branch = ui.state("chat_branch", nil :: string?)
  	local project = ui.state("chat_project", nil :: string?)
  	local reach = ui.state("chat_reach", nil :: string?)
-@@ -474,7 +492,8 @@ local function Composer(): Node
+@@ -345,6 +378,12 @@ local function Composer(): Node
+ 		end
+ 	end)
+ 
++	local on_pick, loading_local = store.local_picker(model, function()
++		return table.concat({session_id:peek() or "", project:peek() or "", device:peek() or ""}, "\0")
++	end, function(picked: string)
++		local s = open()
++		if s and s.running then store.takeover(s.id, picked, model, effort, fast, options) end
++	end)
+ 	local catalog_device = ui.state("chat_catalog_device", nil :: string?)
+ 	local function run_device(): string?
+ 		local d = device:get()
+@@ -378,13 +417,14 @@ local function Composer(): Node
+ 		elseif (cat :: any).complete ~= true or not shows_catalog_of(d) then
+ 			return
+ 		end
+-		local picked = model:peek()
++		local picked = model:get()
++		if loading_local() then return end
+ 		for _, m in cat.models do
+-			if m.value == picked then
+-				return
+-			end
++			if m.value == picked and can_send(m) then return end
+ 		end
+-		local first = default_of(cat.models)
++		-- If a saved local choice disappears, never redirect its draft to a
++		-- hosted provider. Use the new active local alias or ask for a choice.
++		local first = default_of(cat.models, if missing_local(cat, picked, nil) then MOON_AGENT else nil)
+ 		if first then
+ 			model:set(first.value)
+ 			if first.effort then
+@@ -459,6 +499,14 @@ local function Composer(): Node
+ 		local s = open()
+ 		return s ~= nil and s.running == true
+ 	end)
++	local lastRoute: any = nil
++	ui.effect(function()
++		local now = route.current:get()
++		local opened = model_open:get()
++		local visiting = now ~= lastRoute and (now.name == "session" or now.name == "home")
++		lastRoute = now
++		if (opened or visiting) and not loading_local() then ui.invoke("moon.locals", "") end
++	end)
+ 	local own_notice = ui.state("chat_own_notice", nil :: any)
+ 	local function foot_lane(id: string?): string?
+ 		local lane = string.match(shared.at_foot:peek(), "^lane%.(.+)$")
+@@ -474,7 +522,8 @@ local function Composer(): Node
  		end,
  		session = open,
  		chosen = shared.chosen,
@@ -3929,7 +4240,20 @@ index ebaa9ce..01dc433 100644
  		say = function(tone: string, key: string)
  			own_notice:set { tone = tone, key = key, dismissable = true }
  		end,
-@@ -774,7 +793,7 @@ local function Composer(): Node
+@@ -669,8 +718,10 @@ local function Composer(): Node
+ 		local c = store.catalog:get()
+ 		if session_id:get() == nil and c.state == "ready" and model:get() == nil and #c.models > 0 then
+ 			local first = default_of(c.models)
+-			model:set(first.value)
+-			effort:set(first.effort)
++			if first then
++				model:set(first.value)
++				effort:set(first.effort)
++			end
+ 		end
+ 	end)
+ 
+@@ -774,7 +825,7 @@ local function Composer(): Node
  		end)
  	end)
  
@@ -3938,7 +4262,23 @@ index ebaa9ce..01dc433 100644
  		if editing:peek() then
  			end_edit("commit")
  			return
-@@ -826,6 +845,10 @@ local function Composer(): Node
+@@ -788,6 +839,15 @@ local function Composer(): Node
+ 			ZeronCommands.run(zeron, session_id:peek())
+ 			return
+ 		end
++		if loading_local() then
++			ds.toast.show { key = "local-loading", title = "Wait for the local model to load before sending.", tone = "info" }
++			return
++		end
++		local session = open()
++		if missing_local(store.catalog:peek(), model:peek(), if session then session.harness else nil) then
++			ds.toast.show { title = "Choose an available model before sending.", tone = "warning" }
++			return
++		end
+ 		local typed, carried, raw_draft, raw_atoms = shared.take()
+ 		local pack = Carried.pack(carried, typed, text)
+ 		local attachments = pack.attachments
+@@ -826,6 +886,10 @@ local function Composer(): Node
  						end
  					end
  				end, function(e: any)
@@ -3949,7 +4289,7 @@ index ebaa9ce..01dc433 100644
  					own_notice:set { tone = "danger", key = send_error_key(e), dismissable = true }
  					if shared.text:peek() == "" then
  						ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
-@@ -838,6 +861,7 @@ local function Composer(): Node
+@@ -838,6 +902,7 @@ local function Composer(): Node
  				return
  			end
  			if running:peek() then
@@ -3957,7 +4297,7 @@ index ebaa9ce..01dc433 100644
  				deliver(nil)
  				return
  			end
-@@ -1085,7 +1109,31 @@ local function Composer(): Node
+@@ -1085,7 +1150,31 @@ local function Composer(): Node
  		return asks.question:get() ~= nil or asks.approval:get() ~= nil or route.current:get().name == "settings" or route.current:get().name == "plugin"
  	end, "main")
  
@@ -3990,7 +4330,7 @@ index ebaa9ce..01dc433 100644
  	local function composer(): Node
  		return ds.Composer {
  			dictation = dictation,
-@@ -1113,6 +1161,7 @@ local function Composer(): Node
+@@ -1113,6 +1202,7 @@ local function Composer(): Node
  			value = shared.text,
  			atoms = shared.atoms,
  			placeholder = ui.t("chat.composer.placeholder"),
@@ -3998,33 +4338,47 @@ index ebaa9ce..01dc433 100644
  			expanded = shown_new,
  			snap = snap,
  			menus_below = shown_new,
-@@ -1123,6 +1172,12 @@ local function Composer(): Node
+@@ -1123,6 +1213,7 @@ local function Composer(): Node
  			end,
  			plan = plan,
  			model = model,
-+			on_model_pick = function(picked: string)
-+				local id = session_id:peek()
-+				if id and running:peek() then
-+					store.takeover(id, picked, model, effort, fast, options)
-+				end
-+			end,
++			on_model_pick = on_pick,
  			effort = effort,
  			fast = fast,
  			options = options,
-@@ -1155,11 +1210,7 @@ local function Composer(): Node
+@@ -1134,6 +1225,9 @@ local function Composer(): Node
+ 			end,
+ 			model_label = function(): string?
+ 				local s = open()
++				if missing_local(store.catalog:get(), model:get(), if s then s.harness else nil) then
++					return "Choose model"
++				end
+ 				if s and s.model == model:get() then
+ 					return s.model_label
+ 				end
+@@ -1154,12 +1248,16 @@ local function Composer(): Node
+ 			account_group = accounts.account_group,
  			on_account = accounts.on_account,
  			on_accounts_open = accounts.on_accounts_open,
- 			usage = function(): ds.ComposerUsage?
+-			usage = function(): ds.ComposerUsage?
 -				local s = open()
 -				if not s or (s.context_tokens == nil and s.context_window == nil) then
 -					return nil
--				end
++			on_refresh_models = function()
++				local cat: any = store.catalog:peek()
++				if cat.device then
++					store.catalog_on(cat.device)
++				else
++					store.load_catalog()
+ 				end
 -				return { tokens = s.context_tokens, window = s.context_window }
++			end,
++			usage = function(): ds.ComposerUsage?
 +				return ds.context_usage.for_session(open())
  			end,
  			over_art = function(): boolean
  				return shown_new() and art.showing:get()
-@@ -1212,6 +1263,7 @@ local function Composer(): Node
+@@ -1212,6 +1310,7 @@ local function Composer(): Node
  			end,
  			drop_overlay = false,
  			on_send = send,
@@ -4032,7 +4386,7 @@ index ebaa9ce..01dc433 100644
  			on_stop = function()
  				local id = session_id:peek()
  				if id then
-@@ -1289,6 +1341,7 @@ local function Composer(): Node
+@@ -1289,6 +1388,7 @@ local function Composer(): Node
  				end
  			end,
  			todos = asks.todos,
@@ -4040,7 +4394,7 @@ index ebaa9ce..01dc433 100644
  			tasks = tasks,
  			on_open_task = function(ref: string)
  				local id = session_id:peek()
-@@ -1547,6 +1600,7 @@ local function Composer(): Node
+@@ -1547,6 +1647,7 @@ local function Composer(): Node
  				on_drop = composer_zone.on_drop,
  				ui.show(function(): boolean
  					return not route.needs_project:get() and route.current:get().name ~= "plugin"
@@ -4049,16 +4403,20 @@ index ebaa9ce..01dc433 100644
  			},
  		},
 diff --git a/apps/zgx/ui/screens/chat/dictation.luau b/apps/zgx/ui/screens/chat/dictation.luau
-index b235370..c2d05eb 100644
+index b235370..85e66b8 100644
 --- a/apps/zgx/ui/screens/chat/dictation.luau
 +++ b/apps/zgx/ui/screens/chat/dictation.luau
-@@ -1,4 +1,4 @@
+@@ -1,7 +1,8 @@
 --- Dictation: hold the microphone or its shortcut, speak, let go, and the words land in the draft you can still edit (src/dictation.rs records and transcribes; Set
 +-- Click to toggle dictation. The keyboard shortcut remains push-to-talk.
  
  local Button = require("@ds/button")
  local Icon = require("@ds/icon")
-@@ -35,6 +35,12 @@ local binding: any = nil
++local StopGlyph = require("@ds/icon_button").StopGlyph
+ local toast = require("@ds/toast")
+ local keys = require("@app/screens/shell/keys")
+ local prefs = require("@app/screens/settings/prefs")
+@@ -35,6 +36,12 @@ local binding: any = nil
  local bindings: { any } = {}
  local pending: any = nil
  local send_pressed = false
@@ -4071,7 +4429,7 @@ index b235370..c2d05eb 100644
  
  local function valid(p: any): boolean
  	if binding == nil or p.binding ~= binding or binding.key() ~= p.key or binding.blocked() then return false end
-@@ -42,6 +48,7 @@ local function valid(p: any): boolean
+@@ -42,6 +49,7 @@ local function valid(p: any): boolean
  	return binding.editor:peek() ~= nil
  end
  function M.cancel()
@@ -4079,7 +4437,7 @@ index b235370..c2d05eb 100644
  	local capturing = pending ~= nil or M.active:peek()
  	pending = nil
  	if capturing then op("cancel") end
-@@ -92,7 +99,6 @@ ui.effect(function()
+@@ -92,7 +100,6 @@ ui.effect(function()
  end)
  
  local TAP = 300
@@ -4087,7 +4445,7 @@ index b235370..c2d05eb 100644
  local from_shortcut = ui.state("dictation_shortcut_held", false)
  local chord_key: string? = nil
  local function chord_part(e: any): boolean
-@@ -110,13 +116,14 @@ end
+@@ -110,13 +117,14 @@ end
  local function start(combo: string?, target: string?)
  	if not prefs.dictation:peek() then route.settings("voice") return end
  	if starting or M.active:peek() then return end
@@ -4103,7 +4461,7 @@ index b235370..c2d05eb 100644
  		M.begin(r.serial, target)
  		if not held then op(if ui.now() - since < TAP then "cancel" else "stop") end
  	end, function(err: any)
-@@ -148,25 +155,30 @@ ui.command {
+@@ -148,25 +156,28 @@ ui.command {
  	run = function() start(keys.combo(command.id)) end,
  }
  local function Mic(target: string): Node
@@ -4140,13 +4498,11 @@ index b235370..c2d05eb 100644
 +			end
  		end,
 -		Icon { name = "microphone", size = 18 },
-+		ui.show(own, ui.div {
-+			w = 10, h = 10, rounded = ui.raw(3, "stop glyph"), bg = "$text.primary",
-+		}, Icon { name = "microphone", size = 18 }),
++		ui.show(own, StopGlyph("$text.primary"), Icon { name = "microphone", size = 18 }),
  	}
  end
  
-@@ -176,6 +188,11 @@ function M.bind(value: any, key: () -> string, blocked: () -> boolean, id: strin
+@@ -176,6 +187,11 @@ function M.bind(value: any, key: () -> string, blocked: () -> boolean, id: strin
  		dictating = active_for(id),
  		mic = function(): Node return Mic(id) end,
  		levels = M.levels, phase = M.phase,
@@ -4158,7 +4514,7 @@ index b235370..c2d05eb 100644
  		status = function(): string
  			local p = M.state:get().phase
  			return ui.t(if p == "finalizing" or p == "late" then "chat.dictation.transcribing" elseif p == "starting" then "chat.dictation.starting" else "ds.composer.listening"):get()
-@@ -184,10 +201,7 @@ function M.bind(value: any, key: () -> string, blocked: () -> boolean, id: strin
+@@ -184,10 +200,7 @@ function M.bind(value: any, key: () -> string, blocked: () -> boolean, id: strin
  		on_change = function() if pending and not valid(pending) then M.cancel() end end,
  		on_caret = function() if pending and not valid(pending) then M.cancel() end end,
  		on_blur = function() if not send_pressed and pending then M.cancel() end end,
@@ -4286,7 +4642,7 @@ index d6fbf54..a3bb18f 100644
  end
  
 diff --git a/apps/zgx/ui/screens/chat/lane_tab.luau b/apps/zgx/ui/screens/chat/lane_tab.luau
-index 3e98f4a..e8a26fd 100644
+index 3e98f4a..36a1468 100644
 --- a/apps/zgx/ui/screens/chat/lane_tab.luau
 +++ b/apps/zgx/ui/screens/chat/lane_tab.luau
 @@ -256,7 +256,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
@@ -4299,7 +4655,14 @@ index 3e98f4a..e8a26fd 100644
  		name = name,
  		say = function(tone: string, key: string)
  			notice:set({ tone = tone, text = locale.s(key), dismissable = true })
-@@ -379,7 +380,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
+@@ -373,13 +374,13 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
+ 		local harness, want, eff, acc = as_made()
+ 		if not want and harness then
+ 			for _, m in store.catalog:get().models do
+-				if m.harness == harness then
++				if m.harness == harness and (not m.moon_id or m.default) then
+ 					want = m.value
+ 					break
  				end
  			end
  		end
@@ -4308,19 +4671,29 @@ index 3e98f4a..e8a26fd 100644
  		local was = seeded:peek()
  		local now = table.clone(was)
  		local first = next(was) == nil
-@@ -639,6 +640,11 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
+@@ -497,6 +498,13 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
+ 			emoji = if p then (route.look(p.id) or {}).emoji else nil,
+ 		}
+ 	end
++	local on_pick, loading_local = store.local_picker(model, function()
++		return table.concat({chat, project:peek() or "", device:peek() or ""}, "\0")
++	end, function(picked: string)
++		if not unsent() and running:peek() then
++			store.takeover(chat, picked, model, effort, fast, options)
++		end
++	end)
+ 	local function picks(): { [string]: any }
+ 		local m = model:peek()
+ 		local out: { [string]: any } = { model = m, effort = effort:peek(), access = access:peek(), fast = fast:peek(), options = options:peek(), plan = plan:peek() }
+@@ -639,6 +647,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
  		end,
  		plan = plan,
  		model = model,
-+		on_model_pick = function(picked: string)
-+			if not unsent() and running:peek() then
-+				store.takeover(chat, picked, model, effort, fast, options)
-+			end
-+		end,
++		on_model_pick = on_pick,
  		effort = effort,
  		fast = fast,
  		options = options,
-@@ -686,11 +692,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
+@@ -686,11 +695,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
  		on_account = accounts.on_account,
  		on_accounts_open = accounts.on_accounts_open,
  		usage = function(): any
@@ -4333,7 +4706,7 @@ index 3e98f4a..e8a26fd 100644
  		end,
  		project = project,
  		projects = where.projects,
-@@ -707,7 +709,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
+@@ -707,7 +712,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
  				add.open()
  			end
  		end,
@@ -4343,7 +4716,30 @@ index 3e98f4a..e8a26fd 100644
  			if editing:peek() then
  				edits.finish("commit")
  				return
-@@ -748,6 +751,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
+@@ -721,6 +727,22 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
+ 				run_command(command)
+ 				return
+ 			end
++			local selected = model:peek()
++			local catalog = store.catalog:peek()
++			if loading_local() then
++				ds.toast.show { title="Wait for the local model to load before sending.", tone="info" }
++				return
++			end
++			if catalog.moon_managed and selected and string.match(selected, "^acp%.own%.local%-model/") then
++				local available = false
++				for _, m in catalog.models do
++					if m.value == selected and (not m.moon_id or m.default) then available = true break end
++				end
++				if not available then
++					ds.toast.show { title="Choose an available model before sending.", tone="warning" }
++					return
++				end
++			end
+ 			local said_quotes = quotes:peek()
+ 			local said_atoms = ComposerAtoms.live(atoms)
+ 			local encoded = ComposerAtoms.encode(text, said_atoms)
+@@ -748,6 +770,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
  			req.attachments = pack.attachments
  			req.appshots = Appshots.of_cargo(chips)
  			local function failed(err: any)
@@ -4354,7 +4750,7 @@ index 3e98f4a..e8a26fd 100644
  				ui.batch(function()
  					ComposerAtoms.apply(draft, atoms, text, said_atoms)
  					quotes:set(said_quotes)
-@@ -764,6 +771,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
+@@ -764,6 +790,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
  				})
  			end
  			if queued then
@@ -4362,7 +4758,7 @@ index 3e98f4a..e8a26fd 100644
  				req.session, req.text = chat, prompt
  				store.send(req :: any):after(function() end, failed)
  				return
-@@ -829,6 +837,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
+@@ -829,6 +856,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
  		on_queue_remove = asks.on_queue_remove,
  		on_queue_reorder = asks.on_queue_reorder,
  		todos = asks.todos,
@@ -4371,10 +4767,10 @@ index 3e98f4a..e8a26fd 100644
  		on_stop_task = function(task: string)
  			store.stop_task(chat, task):after(function() end, function()
 diff --git a/apps/zgx/ui/screens/chat/session.luau b/apps/zgx/ui/screens/chat/session.luau
-index 5a492e6..bd0fafd 100644
+index 5a492e6..4e1fd46 100644
 --- a/apps/zgx/ui/screens/chat/session.luau
 +++ b/apps/zgx/ui/screens/chat/session.luau
-@@ -155,6 +155,79 @@ local function Session(id: Id?): Node
+@@ -155,6 +155,86 @@ local function Session(id: Id?): Node
  	local session = ui.computed(function(): string?
  		return which()
  	end)
@@ -4391,10 +4787,17 @@ index 5a492e6..bd0fafd 100644
 +		local r = review:get()
 +		return r ~= nil and r.edit == true
 +	end
++	local on_pick, loading_local = store.local_picker(editModel, function()
++		return if ask:peek() then review:peek() else nil
++	end, function()
++		editFast:set(false)
++		editOptions:set({})
++	end)
 +	local function selected(): any
++		if loading_local() then return nil end
 +		local value = editModel:get()
 +		for _, m in store.catalog:get().models do
-+			if m.value == value then return m end
++			if m.value == value and (not m.moon_id or m.default) then return m end
 +		end
 +		return nil
 +	end
@@ -4454,7 +4857,7 @@ index 5a492e6..bd0fafd 100644
  	local zone = shared.drop_zone("session")
  	return ui.column {
  		id = "chat-session",
-@@ -175,6 +248,59 @@ local function Session(id: Id?): Node
+@@ -175,6 +255,56 @@ local function Session(id: Id?): Node
  			end
  			return false
  		end,
@@ -4489,10 +4892,7 @@ index 5a492e6..bd0fafd 100644
 +							label = "Reply model", model = editModel, effort = editEffort, fast = editFast, options = editOptions,
 +							harnesses = function() return store.catalog:get().harnesses end,
 +							models = function() return store.catalog:get().models end,
-+							on_model_pick = function()
-+								editFast:set(false)
-+								editOptions:set({})
-+							end,
++							on_model_pick = on_pick,
 +						},
 +					} else nil,
 +					if r.hasFiles then ui.text { "Only the edited text will be sent. Original attachments won’t be resent.", wrap = true, w_full = true, color = "$text.secondary", text_size = "$font.size.md" } else nil,
@@ -4514,7 +4914,7 @@ index 5a492e6..bd0fafd 100644
  		ui.presence(kind, function(k: string): Node
  			if k == "waiting" then
  				return ui.div { w_full = true, h_full = true }
-@@ -226,6 +352,8 @@ local function Session(id: Id?): Node
+@@ -226,6 +356,8 @@ local function Session(id: Id?): Node
  						side = 20,
  						fade_lead = 12,
  						messages = store.messages,
@@ -4524,10 +4924,178 @@ index 5a492e6..bd0fafd 100644
  						keep = shared.anchor,
  						session = shared.shown,
 diff --git a/apps/zgx/ui/screens/chat/store.luau b/apps/zgx/ui/screens/chat/store.luau
-index 1dd4c1e..4d74099 100644
+index 1dd4c1e..213a1b3 100644
 --- a/apps/zgx/ui/screens/chat/store.luau
 +++ b/apps/zgx/ui/screens/chat/store.luau
-@@ -129,6 +129,53 @@ function M.send(req: Request): any
+@@ -68,7 +68,166 @@ export type Request = {
+ M.session = ui.shared("chat.session", nil :: Session?)
+ M.messages = ui.shared("chat.messages", {} :: { Message })
+ M.draft = ui.shared("chat.draft", { id = "", text = "" } :: Draft)
+-M.catalog = ui.shared("chat.catalog", { state = "looking", harnesses = {}, models = {} } :: Catalog)
++local base_catalog = ui.shared("chat.catalog", { state = "looking", harnesses = {}, models = {} } :: Catalog)
++local plugins = ui.shared("plugins", { state = "loading", list = {} } :: any)
++local function local_enabled(): boolean
++	for _, plugin in plugins:get().list or {} do
++		if plugin.id == "local-model" then return plugin.status == "on" and not plugin.failed end
++	end
++	return true
++end
++local rawLocal = ui.shared("moon.local_result", "")
++M.local_result = ui.computed(function(): any
++	local ok, data = pcall(ui.json.decode, rawLocal:get())
++	return if ok and type(data) == "table" then data else {}
++end)
++local LOCAL = "acp.own.local-model"
++-- Keep cached Claude catalogs readable even when the CLI calls the resolved
++-- model "Default (recommended)" or only supplies its family.
++local function concrete(m: any): any
++	if m.harness ~= "claude-code" then return m end
++	local family, major, minor = string.match(m.value, "^claude%-code/claude%-(%a+)%-(%d+)%-(%d+)")
++	if not family or string.find(m.label, "%d") then return m end
++	local row = table.clone(m)
++	row.label = string.upper(string.sub(family,1,1)) .. string.sub(family,2) .. " " .. major .. "." .. minor
++	if m.default or string.find(string.lower(m.label),"default") then row.label ..= " (recommended)" end
++	return row
++end
++-- The bridge accepts only opaque 16-digit catalog IDs. An inactive row is a
++-- load action, never an alias to send to the chat harness.
++local function profile_row(p: any): any
++	if type(p) ~= "table" or type(p.id) ~= "string" or #p.id ~= 19 or not string.match(p.id, "^lm%-%x+$")
++		or type(p.name) ~= "string" or not string.find(p.name, "%S")
++		or (p.engine ~= "strata" and p.engine ~= "llama.cpp") then
++		return nil
++	end
++	local levels = {}
++	if type(p.reasoning_levels) == "table" then
++		for _, level in p.reasoning_levels do
++			if type(level) == "string" and level ~= "" then
++				table.insert(levels, { value = level, label = string.upper(string.sub(level, 1, 1)) .. string.sub(level, 2) })
++			end
++		end
++	end
++	local active = p.active == true
++	local loaded = active and p.loaded == true
++	local label = p.name
++	if type(p.quant) == "string" and p.quant ~= "" and not string.find(label, p.quant, 1, true) then
++		label ..= " · " .. p.quant
++	end
++	local engine = if p.engine == "strata" then "Strata" else "llama.cpp"
++	return {
++		value = LOCAL .. "/" .. (if active then p.name else p.id),
++		label = label, harness = LOCAL, default = active, efforts = levels,
++		moon_id = if loaded then nil else p.id,
++		moon_key = LOCAL .. "/" .. p.id,
++		moon_detail = engine .. (if loaded then " · Loaded" else " · Load"),
++	}
++end
++
++M.catalog = ui.computed(function(): any
++	local base: any = base_catalog:get()
++	local resultLocal = M.local_result:get()
++	local profiles = resultLocal.catalog
++	-- Never revive cached aliases when the bundled controller fails to
++	-- return a catalog or the user switches the plugin off.
++	if not local_enabled() or (resultLocal.seq and (type(profiles) ~= "table" or profiles.managed == nil)) then
++		profiles = { managed = true, profiles = {} }
++	end
++	local include = base.device == nil and type(profiles) == "table" and profiles.managed == true
++		and type(profiles.profiles) == "table"
++	local result = table.clone(base)
++	result.models = {}
++	result.harnesses = {}
++	result.moon_managed = include
++	local harness: any = nil
++	for _, h in base.harnesses do
++		if h.id == LOCAL and include then
++			harness = table.clone(h)
++			harness.mark = nil -- Use the plugin icon or initial, never the Pi fallback.
++		else
++			table.insert(result.harnesses, h)
++		end
++	end
++	for _, m in base.models do
++		if not include or m.harness ~= LOCAL then table.insert(result.models, concrete(m)) end
++	end
++	if include and profiles.enabled ~= false then
++		local seen = {}
++		for _, p in profiles.profiles do
++			local row = profile_row(p)
++			if row and not seen[row.moon_key] then
++				if next(seen) == nil then
++					table.insert(result.harnesses, harness or { id = LOCAL, label = "Local model" })
++				end
++				seen[row.moon_key] = true
++				table.insert(result.models, row)
++			end
++		end
++	end
++	return result
++end)
++
++-- The desktop bridge owns one loading slot across main, edit and side
++-- composers. Keep the current pick until the new alias is actually ready.
++local loading: any = nil
++function M.local_picker(model: any, target: () -> any, chosen: (string) -> ())
++	local owner = {}
++	local pending = ui.use_state(false)
++	local function here(req: any): boolean
++		return target() == req.target and model:peek() == req.before
++	end
++	local function start(key: string, wait: boolean)
++		if loading then
++			ds.toast.show { key="local-loading", title="Wait for the local model to load before switching.", tone="info" }
++			return
++		end
++		if #key ~= 19 or not string.match(key, "^lm%-%x+$") then return end
++		loading = { owner=owner, key=key, target=target(), before=model:peek(), seq=M.local_result:peek().seq }
++		pending:set(true)
++		ds.toast.show { key="local-loading", title=if wait then "Waiting for local inference…" else "Loading local model…", tone="info" }
++		ui.invoke("moon.locals", (if wait then "wait:" else "")..key)
++	end
++	ui.effect(function()
++		local reply = M.local_result:get()
++		local req = loading
++		if not req or (reply.seq and req.seq == reply.seq) then return end
++		if reply.id ~= req.key and not (reply.id == nil and reply.ok == false) then return end
++		-- A different picker must not consume this reply. If the original
++		-- composer closed, release the slot after all live effects run.
++		if req.owner ~= owner then
++			ui.after(0, function() if loading == req then loading = nil end end)
++			return
++		end
++		loading = nil
++		pending:set(false)
++		if reply.needs_confirmation then
++			ds.toast.show { key="local-loading", title="Local AI is busy", body="Finish or stop the current task before switching.",
++				action={label="Wait and switch",run=function() if here(req) then start(req.key,true) end end},tone="warning" }
++		elseif reply.ok and type(reply.model) == "string" and reply.model ~= "" then
++			local alias = LOCAL.."/"..reply.model
++			for _, m in M.catalog:peek().models do
++				if m.value == alias and m.moon_key == LOCAL.."/"..req.key and not m.moon_id then
++					if here(req) then
++						model:set(alias)
++						chosen(alias)
++					end
++					ds.toast.show {key="local-loading",title=reply.model.." loaded",tone="success"}
++					return
++				end
++			end
++			ds.toast.show {key="local-loading",title="Local model unavailable. Check the model library.",tone="warning"}
++		else
++			ds.toast.show {key="local-loading",title="Couldn’t load the local model",body=reply.message,tone="error"}
++		end
++	end)
++	return function(picked: string)
++		local key = string.match(picked, "^moon%-load:(lm%-%x+)$")
++		if key then start(key, false) else chosen(picked) end
++	end, function(): boolean
++		return pending:get() and loading ~= nil and loading.owner == owner and here(loading)
++	end
++end
+ 
+ function M.offers_auto(model: string?): boolean
+ 	if not model then
+@@ -129,6 +288,53 @@ function M.send(req: Request): any
  	return ui.call("chat.send", req)
  end
  
@@ -4581,7 +5149,7 @@ index 1dd4c1e..4d74099 100644
  function M.warm(id: string, req: Request, typed: boolean): any
  	local p = ui.call("chat.warm", { id = id, req = req, typed = typed })
  	quietly(p)
-@@ -232,6 +279,12 @@ function M.stop_task(session: string, task: string): any
+@@ -232,6 +438,12 @@ function M.stop_task(session: string, task: string): any
  	return ui.call("chat.stop_task", { session = session, task = task })
  end
  
@@ -4594,8 +5162,21 @@ index 1dd4c1e..4d74099 100644
  function M.catalog_on(device: string?)
  	ui.invoke("chat.catalog_on", { device = device })
  end
+diff --git a/apps/zgx/ui/screens/plugins/init.luau b/apps/zgx/ui/screens/plugins/init.luau
+index 9aeaec4..ca974c5 100644
+--- a/apps/zgx/ui/screens/plugins/init.luau
++++ b/apps/zgx/ui/screens/plugins/init.luau
+@@ -236,6 +236,8 @@ local function run(r: any)
+ 			route.new_chat(nil)
+ 		elseif type(to) == "table" and type(to.session) == "string" then
+ 			route.open_session(to.session)
++		elseif type(to) == "table" and to.plugin == "local-model" and to.page == "server" then
++			route.plugin_page("local-model", "server")
+ 		elseif type(to) == "table" and type(to.settings) == "string" and to.settings ~= "account" then
+ 			route.settings(to.settings)
+ 		end
 diff --git a/apps/zgx/ui/screens/settings/about.luau b/apps/zgx/ui/screens/settings/about.luau
-index 7f3f453..57dd58a 100644
+index 7f3f453..abb91ef 100644
 --- a/apps/zgx/ui/screens/settings/about.luau
 +++ b/apps/zgx/ui/screens/settings/about.luau
 @@ -8,32 +8,17 @@ local locale = require("@ds/locale")
@@ -4608,7 +5189,7 @@ index 7f3f453..57dd58a 100644
 -M.RELEASES = "https://github.com/zeronsh/comet/releases"
 -M.WEBSITE = "https://zeron.sh"
 +-- Moon's own version; the engine's is that of the Zeron release it is built on.
-+M.MOON = "1.2.0"
++M.MOON = "1.3.0"
 +M.RELEASES = "https://github.com/jkuoo/moon/releases"
 +M.ZERON_SOURCE = "https://github.com/zeronsh/zeron"
  
@@ -4638,17 +5219,16 @@ index 7f3f453..57dd58a 100644
  	{ key = "copy_version", title = ui.t("settings.about.copy_version.label"), terms = ui.t("settings.about.copy_version.terms") },
  })
  
-@@ -60,6 +45,9 @@ export type About = {
+@@ -60,6 +45,8 @@ export type About = {
  }
  
  M.now = ui.shared("about", { app_version = "", available = false } :: About)
-+local release = ui.shared("moon.update", {
-+	supported = false, managed = false, enabled = false, busy = false, available = false, ready = false, message = "",
-+})
++local updatesHost = require("@app/screens/shell/moon_update")
++local release = updatesHost.state
  
  M.doing = ui.state("about_doing", "")
  local updated_to = ui.state("about_updated_to", "")
-@@ -99,6 +87,10 @@ local function ago(ms: number?): string?
+@@ -99,6 +86,10 @@ local function ago(ms: number?): string?
  end
  
  function M.check()
@@ -4659,7 +5239,7 @@ index 7f3f453..57dd58a 100644
  	if M.doing:peek() == "checking" or M.doing:peek() == "updating" then
  		return
  	end
-@@ -216,6 +208,7 @@ function M.summary(a: About): string
+@@ -216,6 +207,7 @@ function M.summary(a: About): string
  	if a.engine_build then
  		table.insert(lines, `Engine build: {a.engine_build}`)
  	end
@@ -4667,7 +5247,7 @@ index 7f3f453..57dd58a 100644
  	table.insert(lines, `App: zgx {a.app_version}{if a.app_build and a.app_build ~= "" then ` (built {a.app_build})` else ""}`)
  	if a.latest then
  		table.insert(lines, `Newest release: {a.latest}`)
-@@ -241,35 +234,71 @@ local function now_update(): Update
+@@ -241,35 +233,77 @@ local function now_update(): Update
  	return M.describe(M.now:get(), M.doing:get())
  end
  
@@ -4682,7 +5262,7 @@ index 7f3f453..57dd58a 100644
 +		ds.Settings.Group {
 +			ui.show(function() return release:get().managed end, ds.Settings.Row {
 +				label = "Automatic updates",
-+				description = "Download stable releases from GitHub and install when Moon closes and chats are idle.",
++				description = "Download and verify updates automatically. Restart from the title bar or install on the next idle exit.",
 +				control = ds.Switch {
 +					value = automatic,
 +					label = "Automatic updates",
@@ -4694,24 +5274,30 @@ index 7f3f453..57dd58a 100644
 +			row("updates", {
 +				label = "Moon updates",
 +				description = function(): string return release:get().message end,
-+				control = ds.Button {
-+					function(): string
-+						local state = release:get()
-+						if state.busy then return "Checking…" end
-+						if state.available then return "Download" end
-+						if state.ready and not state.enabled then return "Cancel update" end
-+						return "Check now"
-+					end,
-+					tone = "secondary", size = "sm",
-+					disabled = function(): boolean return release:get().busy end,
-+					on_click = function()
-+						local state = release:peek()
-+						if not state.enabled and (state.ready or state.available) then
-+							host.invoke("moon.update_manual")
-+						else
-+							M.check()
-+						end
-+					end,
++				control = ui.row {
++					items = "center", gap = "$space.1",
++					ui.show(function()
++						local s = release:get()
++						return s.ready and not s.enabled and not s.restarting
++					end, ds.Button {
++						"Cancel update", tone = "ghost", size = "sm",
++						on_click = function() host.invoke("moon.update_manual") end,
++					}),
++					ds.Button {
++						function(): string
++							local state = release:get()
++							if state.restarting then return "Restarting…" end
++							if state.busy then return "Checking…" end
++							if state.ready then return "Restart to update" end
++							if state.available then return "Download" end
++							return "Check now"
++						end,
++						tone = "secondary", size = "sm",
++						disabled = function(): boolean return release:get().busy end,
++						on_click = function()
++							if updatesHost.visible() then updatesHost.run() else M.check() end
++						end,
++					},
 +				},
 +			}),
 +			ds.Settings.Row {
@@ -4733,17 +5319,18 @@ index 7f3f453..57dd58a 100644
  			ds.Settings.Group {
  				row("version", {
 -					label = "Zeron",
--					description = function(): string
++					label = "Moon",
+ 					description = function(): string
 -						return M.build(M.now:get().engine_build) or ui.t("settings.about.version.description"):get()
--					end,
--					control = fact(function(): string
++						return M.build(M.now:get().app_build) or ""
+ 					end,
+ 					control = fact(function(): string
 -						return M.now:get().engine_version or "—"
 -					end),
 -				}),
 -				row("app_version", {
 -					label = ui.t("settings.about.app.label"),
-+					label = "Moon",
- 					description = function(): string
+-					description = function(): string
 -						local built = M.build(M.now:get().app_build)
 -						if M.now:get().self_updating and built then
 -							return ui.t("settings.about.app.packaged", { built = built }):get()
@@ -4751,16 +5338,15 @@ index 7f3f453..57dd58a 100644
 -						return if built
 -							then ui.t("settings.about.app.built", { built = built }):get()
 -							else ui.t("settings.about.app.not_packaged"):get()
-+						return M.build(M.now:get().app_build) or ""
- 					end,
- 					control = fact(function(): string
+-					end,
+-					control = fact(function(): string
 -						local v = M.now:get().app_version
 -						return if v ~= "" then v else "—"
 +						return M.MOON
  					end),
  				}),
  				row("copy_version", {
-@@ -287,93 +316,24 @@ function M.view(): Node
+@@ -287,93 +321,24 @@ function M.view(): Node
  				}),
  			},
  		},
@@ -5472,7 +6058,7 @@ index c2fd08b..9cb0fc4 100644
  	local c = route.chat:get()
  	local id = if c.name == "session" then c.session elseif c.name == "plugin" then `page:{c.plugin}/{c.page}` elseif c.name == "home" then "home" else nil
 diff --git a/apps/zgx/ui/screens/shell/init.luau b/apps/zgx/ui/screens/shell/init.luau
-index 3cde876..bb9abb7 100644
+index 3cde876..a7abd4b 100644
 --- a/apps/zgx/ui/screens/shell/init.luau
 +++ b/apps/zgx/ui/screens/shell/init.luau
 @@ -80,6 +80,15 @@ return function(): Node
@@ -5506,13 +6092,16 @@ index 3cde876..bb9abb7 100644
  	ui.effect(function()
  		local state = auth.state:get()
  		if state == "signed_in" then
-@@ -336,8 +351,12 @@ return function(): Node
+@@ -336,8 +351,15 @@ return function(): Node
  				}
  			)
  	end
 +	local request_blur = ui.shared("window.request_blur", false)
++	local request_acrylic = ui.shared("window.request_acrylic", false)
++	local glass_cover = ui.shared("window.glass_cover", material.acrylic:peek() ~= nil)
 +	ui.effect(function()
 +		request_blur:set(material.needs_blur())
++		request_acrylic:set(material.acrylic:get() == true and material.frosted:get() and not material.system_solid())
 +	end)
  	local frosted = ui.computed(function(): number
 -		return if material.see_through() then 1 else 0
@@ -5520,10 +6109,16 @@ index 3cde876..bb9abb7 100644
  	end)
  	return ui.column {
  		ref = root,
-@@ -394,6 +413,7 @@ return function(): Node
+@@ -394,6 +416,13 @@ return function(): Node
  			end
  		end,
  		bg = ui.tween(frosted, { from = "$zeron.window", to = "$background", duration = 320, ease = "outQuad" }),
++		-- Cover the transparent base without animating through clear frames
++		-- while the Windows compositor is rebuilding the backdrop.
++		ui.show(glass_cover, ui.div {
++			absolute = true, left = 0, right = 0, top = 0, bottom = 0,
++			pointer_events = "none", aria_hidden = true, bg = "$zeron.window",
++		}),
 +		material.Frost(nil),
  		ui.column {
  			id = "shell-chats",
@@ -5806,6 +6401,26 @@ index 38a2132..54dc291 100644
  		on_page = function(page: any)
  			route.plugin_page(page.plugin, page.id)
  		end,
+diff --git a/apps/zgx/ui/screens/shell/title_bar.luau b/apps/zgx/ui/screens/shell/title_bar.luau
+index ab44295..509f5cd 100644
+--- a/apps/zgx/ui/screens/shell/title_bar.luau
++++ b/apps/zgx/ui/screens/shell/title_bar.luau
+@@ -1,6 +1,7 @@
+ -- The main window's title bar: the design system's (ds.TitleBar: the window's buttons, the sidebar's toggle, back and forward, at Zeron's places), over the window
+ 
+ local ds = require("@ds")
++local updates = require("@app/screens/shell/moon_update")
+ local route = require("@app/screens/shell/route")
+ local fit = require("@app/screens/shell/fit")
+ local boundary = require("@app/screens/shell/boundary")
+@@ -61,6 +62,7 @@ return function(props: Props): Node
+ 		id = "titlebar-actions",
+ 		items = "center",
+ 		gap = "$zeron.island.gap",
++		updates.button(size),
+ 		ui.show(
+ 			function(): boolean
+ 				local l = lanes()
 diff --git a/apps/zgx/ui/screens/shell/view.luau b/apps/zgx/ui/screens/shell/view.luau
 index 9d70f1f..29601e2 100644
 --- a/apps/zgx/ui/screens/shell/view.luau
@@ -6762,7 +7377,7 @@ index e26392f..62e4fb3 100644
      if crate::runner::is_cloud_platform() {
          return;
 diff --git a/crates/engine/src/agent_accounts.rs b/crates/engine/src/agent_accounts.rs
-index 4ad8f8e..64f798f 100644
+index 4ad8f8e..128878b 100644
 --- a/crates/engine/src/agent_accounts.rs
 +++ b/crates/engine/src/agent_accounts.rs
 @@ -4152,7 +4152,7 @@ impl AgentAccounts {
@@ -6774,6 +7389,28 @@ index 4ad8f8e..64f798f 100644
          let claude_org = |cfg: Option<&serde_json::Value>| {
              cfg.and_then(|cc| cc.get("oauthAccount"))
                  .and_then(|oa| str_field(oa, "organizationUuid"))
+@@ -4890,8 +4890,10 @@ impl AgentAccounts {
+             }
+             bytes.extend_from_slice(&chunk);
+         }
+-        let body = serde_json::from_slice(&bytes).map_err(|_| ProbeError::Schema)?;
+-        claude_usage_windows(&body).ok_or(ProbeError::Schema)
++        // A gateway may return an HTML dashboard or billing totals, neither
++        // of which describes a subscription's rate windows.
++        serde_json::from_slice(&bytes).ok().and_then(|body| claude_usage_windows(&body))
++            .ok_or(ProbeError::NoCredentials { why: NoCredentials::Unsupported })
+     }
+ 
+     async fn claude_usage(
+@@ -7021,7 +7023,7 @@ fn usage_error_message(
+         ProbeError::Http { status, .. } => format!("Usage check failed ({status})"),
+         ProbeError::Network { timeout: true } => format!("{provider} didn't respond{retry}"),
+         ProbeError::Network { .. } => format!("Couldn't reach {provider}{retry}"),
+-        ProbeError::Schema => "Usage format changed — update zeron".to_string(),
++        ProbeError::Schema => "Usage unavailable — unrecognized provider response".to_string(),
+         ProbeError::NoCredentials {
+             why: NoCredentials::ApiKey,
+         } => "API keys have no plan usage".to_string(),
 diff --git a/crates/engine/src/agent_accounts/api_keys.rs b/crates/engine/src/agent_accounts/api_keys.rs
 index f2da738..f9e167c 100644
 --- a/crates/engine/src/agent_accounts/api_keys.rs
@@ -7433,6 +8070,20 @@ index d01b7a1..1167efc 100644
              return false;
          }
          match view.transport {
+diff --git a/crates/engine/src/model_catalogs.rs b/crates/engine/src/model_catalogs.rs
+index aaaae40..174d136 100644
+--- a/crates/engine/src/model_catalogs.rs
++++ b/crates/engine/src/model_catalogs.rs
+@@ -9,7 +9,8 @@ use zeron_harness::{
+ };
+ use zeron_proto::Model;
+ 
+-const SCHEMA: u32 = 3;
++// Rebuild pre-1.3 catalogs that split Devin defaults or omitted Claude models.
++const SCHEMA: u32 = 4;
+ 
+ #[derive(Serialize, Deserialize)]
+ struct Saved {
 diff --git a/crates/engine/src/plugins/agents.rs b/crates/engine/src/plugins/agents.rs
 index f311187..e035d62 100644
 --- a/crates/engine/src/plugins/agents.rs
@@ -9589,7 +10240,7 @@ index 71e109d..29409d9 100644
      }
  }
 diff --git a/crates/harness/src/acp/devin_models.rs b/crates/harness/src/acp/devin_models.rs
-index 1261081..2877411 100644
+index 1261081..5f941f8 100644
 --- a/crates/harness/src/acp/devin_models.rs
 +++ b/crates/harness/src/acp/devin_models.rs
 @@ -12,6 +12,34 @@ use crate::HarnessError;
@@ -9650,7 +10301,52 @@ index 1261081..2877411 100644
              ))
          })?
  }
-@@ -467,6 +492,24 @@ fn parse_catalog(bytes: &[u8]) -> Result<(Vec<Model>, Vec<Group>), HarnessError>
+@@ -196,7 +221,9 @@ struct Family {
+ 
+ #[derive(Deserialize)]
+ struct Variant {
++    #[serde(default)]
+     model_uid: String,
++    #[serde(default)]
+     label: String,
+     cost_summary: Option<String>,
+ }
+@@ -325,11 +352,12 @@ fn parse_catalog(bytes: &[u8]) -> Result<(Vec<Model>, Vec<Group>), HarnessError>
+     let mut fusion_description = None;
+     for family in catalog.families {
+         let mut family_groups: Vec<(String, String, Option<String>, Vec<Member>)> = Vec::new();
+-        for variant in family.variants {
+-            if variant.model_uid.trim().is_empty() || variant.label.trim().is_empty() {
+-                return Err(HarnessError::Protocol(
+-                    "invalid empty Devin model id or label".into(),
+-                ));
++        for mut variant in family.variants {
++            if variant.model_uid.trim().is_empty() {
++                continue;
++            }
++            if variant.label.trim().is_empty() {
++                variant.label.clone_from(&variant.model_uid);
+             }
+             if groups
+                 .iter()
+@@ -348,9 +376,14 @@ fn parse_catalog(bytes: &[u8]) -> Result<(Vec<Model>, Vec<Group>), HarnessError>
+             };
+             let pair = qualifier.contains(" + ");
+             let group = family_groups.iter_mut().find(|g| {
++                // A family may advertise both an unqualified default and
++                // explicit effort variants. Keep all UIDs available to ACP
++                // in one group per qualifier, regardless of arrival order.
++                let grouped = !family.family_label.is_empty()
++                    || ((effort.is_some() || fast)
++                        && g.3.iter().any(|m| m.effort.is_some() || m.fast));
+                 g.0 == qualifier
+-                    && (effort.is_some() || fast)
+-                    && g.3.iter().any(|m| m.effort.is_some() || m.fast)
++                    && grouped
+                     && (pair || !g.3.iter().any(|m| m.effort == effort && m.fast == fast))
+             });
+             match group {
+@@ -467,6 +500,24 @@ fn parse_catalog(bytes: &[u8]) -> Result<(Vec<Model>, Vec<Group>), HarnessError>
  mod tests {
      use super::*;
  
@@ -9675,6 +10371,54 @@ index 1261081..2877411 100644
      const LIVE_SHAPES: &str = r#"{"families":[
          {"family_uid":"swe-2","family_label":"SWE-2","aliases":["swe"],"variants":[
              {"model_uid":"swe-2-high","label":"SWE-2 High"},
+@@ -665,6 +716,47 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn defaults_share_a_row_with_efforts_but_speed_tiers_stay_separate() {
++        let (models, groups) = parse_catalog(br#"{"families":[{"family_label":"SWE-2.1","variants":[
++            {"model_uid":"swe-2-1-medium","label":"SWE-2.1 Medium"},
++            {"model_uid":"swe-2-1","label":"SWE-2.1"},
++            {"model_uid":"swe-2-1-lightning","label":"SWE-2.1 Ultrafast"},
++            {"model_uid":"swe-2-1-high-lightning","label":"SWE-2.1 Ultrafast High"},
++            {"model_uid":"swe-2-1-priority","label":"SWE-2.1 Priority"},
++            {"model_uid":"swe-2-1-xhigh-priority","label":"SWE-2.1 XHigh Priority"}
++        ]}]}"#).unwrap();
++        assert_eq!(models.iter().map(|m| m.label.as_str()).collect::<Vec<_>>(),
++            ["SWE-2.1", "SWE-2.1 Ultrafast", "SWE-2.1 Priority"]);
++        assert!(groups.iter().all(|g| g.members.len() == 2));
++        assert_eq!(models[1].reasoning_levels, [ReasoningLevel::High]);
++        assert_eq!(models[2].reasoning_levels, [ReasoningLevel::XHigh]);
++    }
++
++    #[test]
++    #[ignore = "requires the signed-in Devin CLI"]
++    fn live_devin_catalog_has_distinct_picker_rows() {
++        let out = std::process::Command::new("devin")
++            .args(["models", "list", "--format", "json"]).output().unwrap();
++        assert!(out.status.success());
++        let (models, groups) = parse_catalog(&out.stdout).unwrap();
++        let mut seen = std::collections::HashSet::new();
++        for model in &models {
++            assert!(seen.insert(&model.label), "duplicate label: {}", model.label);
++        }
++        eprintln!("{} picker rows, {} variant IDs", models.len(),
++            groups.iter().map(|g| g.members.len()).sum::<usize>());
++    }
++
++    #[test]
++    fn incomplete_variant_does_not_hide_other_devin_models() {
++        let (models, _) = parse_catalog(br#"{"families":[{"variants":[
++            {"label":"No id"},{"model_uid":"new-model"}
++        ]}]}"#).unwrap();
++        assert_eq!(models.len(), 1);
++        assert_eq!(models[0].id, "new-model");
++    }
++
+     #[test]
+     fn invalid_or_empty_catalogs_are_retryable_errors() {
+         for bytes in [
 diff --git a/crates/harness/src/acp/mod.rs b/crates/harness/src/acp/mod.rs
 index 91b1bd9..e85dfec 100644
 --- a/crates/harness/src/acp/mod.rs
@@ -9864,6 +10608,82 @@ index 7944d06..9b23ee6 100644
      let Some(dir) = agent_dir(agent) else {
          return Ok(());
      };
+diff --git a/crates/harness/src/claude/catalog.rs b/crates/harness/src/claude/catalog.rs
+index 173027f..a65f637 100644
+--- a/crates/harness/src/claude/catalog.rs
++++ b/crates/harness/src/claude/catalog.rs
+@@ -428,6 +428,13 @@ pub fn static_models() -> Vec<Model> {
+             FULL_LADDER,
+             vec![native_1m_context_window(), toggle("fastMode", "Fast Mode")],
+         ),
++        model(
++            "claude-opus-5",
++            "Opus 5",
++            "Previous generation Opus",
++            FULL_LADDER,
++            vec![toggle("fastMode", "Fast Mode")],
++        ),
+         model(
+             "claude-opus-4-8",
+             "Opus 4.8",
+@@ -442,6 +449,13 @@ pub fn static_models() -> Vec<Model> {
+             XHIGH_LADDER,
+             vec![toggle("fastMode", "Fast Mode")],
+         ),
++        model(
++            "claude-opus-4-6",
++            "Opus 4.6",
++            "Older generation Opus",
++            &[ReasoningLevel::Low, ReasoningLevel::Medium, ReasoningLevel::High, ReasoningLevel::Max],
++            vec![],
++        ),
+         model(
+             "claude-sonnet-5-5",
+             "Sonnet 5.5",
+@@ -456,6 +470,13 @@ pub fn static_models() -> Vec<Model> {
+             XHIGH_LADDER,
+             vec![native_1m_context_window()],
+         ),
++        model(
++            "claude-sonnet-4-6",
++            "Sonnet 4.6",
++            "Older generation Sonnet",
++            &[ReasoningLevel::Low, ReasoningLevel::Medium, ReasoningLevel::High, ReasoningLevel::Max],
++            vec![],
++        ),
+         model(
+             "claude-haiku-5-5",
+             "Haiku 5.5",
+@@ -644,6 +665,19 @@ mod tests {
+         model.options.iter().map(|o| &*o.id).collect()
+     }
+ 
++    #[test]
++    fn partial_discovery_keeps_opus_five_separate_from_newer_versions() {
++        let response = serde_json::json!({"response":{"models":[
++            {"value":"default", "resolvedModel":"claude-opus-5-6", "displayName":"Default"},
++            {"value":"claude-opus-5-5", "displayName":"Opus 5.5"}
++        ]}});
++        let models = with_discovered_models_for(static_models(), &response, Some("2.1.358")).unwrap();
++        for id in ["claude-opus-5", "claude-opus-5-5", "claude-opus-5-6", "claude-opus-4-6", "claude-sonnet-4-6"] {
++            assert_eq!(models.iter().filter(|m| m.id == id).count(), 1);
++        }
++        assert_eq!(models.iter().find(|m| m.default).unwrap().id, "claude-opus-5-6");
++    }
++
+     #[test]
+     fn the_curated_list_is_already_best_first_with_one_default() {
+         let models = static_models();
+@@ -752,7 +786,9 @@ mod tests {
+                 "claude-fable-5",
+                 "claude-opus-4-8",
+                 "claude-opus-4-7",
++                "claude-opus-4-6",
+                 "claude-sonnet-5",
++                "claude-sonnet-4-6",
+                 "claude-haiku-4-5"
+             ]
+         );
 diff --git a/crates/harness/src/claude/mod.rs b/crates/harness/src/claude/mod.rs
 index 9116162..75817e4 100644
 --- a/crates/harness/src/claude/mod.rs
@@ -10009,7 +10829,7 @@ index cdc43fa..b686525 100644
  }
  
 diff --git a/crates/harness/src/codex/mod.rs b/crates/harness/src/codex/mod.rs
-index 1325387..b429d96 100644
+index 1325387..3448473 100644
 --- a/crates/harness/src/codex/mod.rs
 +++ b/crates/harness/src/codex/mod.rs
 @@ -28,7 +28,7 @@ use crate::{Harness, HarnessError, RunControls};
@@ -10021,7 +10841,24 @@ index 1325387..b429d96 100644
  };
  
  pub fn resolve_codex_executable() -> Option<PathBuf> {
-@@ -670,6 +670,10 @@ fn parse_skills(result: &Value) -> Vec<zeron_proto::invocation::Skill> {
+@@ -559,12 +559,11 @@ fn parse_model_list_page(result: &Value) -> (Vec<(Model, bool)>, Option<String>)
+         if item.get("hidden").and_then(Value::as_bool) == Some(true) {
+             continue;
+         }
+-        let Some(id) = item
+-            .get("model")
+-            .and_then(Value::as_str)
+-            .or_else(|| item.get("id").and_then(Value::as_str))
++        let Some(id) = ["model", "id"]
++            .into_iter()
++            .filter_map(|key| item.get(key).and_then(Value::as_str))
+             .map(str::trim)
+-            .filter(|id| !id.is_empty())
++            .find(|id| !id.is_empty())
+         else {
+             continue;
+         };
+@@ -670,6 +669,10 @@ fn parse_skills(result: &Value) -> Vec<zeron_proto::invocation::Skill> {
  
  #[async_trait]
  impl Harness for CodexHarness {
@@ -10032,7 +10869,7 @@ index 1325387..b429d96 100644
      fn id(&self) -> HarnessId {
          HarnessId::Codex
      }
-@@ -1361,13 +1365,14 @@ async fn run_session(session: Session) {
+@@ -1361,13 +1364,14 @@ async fn run_session(session: Session) {
  
      let start_params = {
          let mut p = serde_json::Map::new();
@@ -10048,7 +10885,7 @@ index 1325387..b429d96 100644
              let mut config = json!({
                  "project_doc_max_bytes": 0,
                  "web_search": "disabled",
-@@ -1779,7 +1784,7 @@ async fn run_session(session: Session) {
+@@ -1779,7 +1783,7 @@ async fn run_session(session: Session) {
  
      let mut streamed_text: HashSet<String> = HashSet::new();
      let mut reasoning_streams: HashMap<String, ReasoningStream> = HashMap::new();
@@ -10057,7 +10894,7 @@ index 1325387..b429d96 100644
      let mut held_error: Option<String> = None;
      let mut rate_limits: Option<Value> = None;
      let request_slots = Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_SERVER_REQUESTS));
-@@ -1990,9 +1995,7 @@ async fn run_session(session: Session) {
+@@ -1990,9 +1994,7 @@ async fn run_session(session: Session) {
                      "thread/tokenUsage/updated" => {
                          if let Some(usage) = normalize::context_usage_event(&params)
                              && !send(&event_tx, usage).await { break 'main; }
@@ -10068,6 +10905,20 @@ index 1325387..b429d96 100644
                      }
  
                      "turn/plan/updated" => {
+@@ -3185,6 +3187,13 @@ mod tests {
+         assert!(!transport_lost(&protocol("thread/start: bad request")));
+     }
+ 
++    #[test]
++    fn model_page_keeps_visible_ids_when_model_field_is_blank() {
++        let page = json!({"data":[{"id":"new-model", "model":" ", "displayName":"New"}]});
++        let (models, _) = parse_model_list_page(&page);
++        assert_eq!(models[0].0.id, "new-model");
++    }
++
+     #[test]
+     fn model_page_skips_hidden_and_unknown_efforts() {
+         let page = json!({
 diff --git a/crates/harness/src/codex/normalize.rs b/crates/harness/src/codex/normalize.rs
 index d01dafb..78807b7 100644
 --- a/crates/harness/src/codex/normalize.rs
@@ -12224,14 +13075,14 @@ zVn`@bk&0BLA{D7fMJiH}id3W`6{$!?DpHY(RHPymsYpdCQjv;Oq#_lmNJWCfF8%)l
 WFp^I80@Qy10000<MNUMnLSTXxGj6y5
 
 diff --git a/dist/windows/zeron.rc b/dist/windows/zeron.rc
-index 42a73da..e67fa27 100644
+index 42a73da..aeeae9c 100644
 --- a/dist/windows/zeron.rc
 +++ b/dist/windows/zeron.rc
 @@ -1 +1,21 @@
  1 ICON "zeron.ico"
 +1 VERSIONINFO
-+FILEVERSION 1,2,0,0
-+PRODUCTVERSION 1,2,0,0
++FILEVERSION 1,3,0,0
++PRODUCTVERSION 1,3,0,0
 +BEGIN
 +  BLOCK "StringFileInfo"
 +  BEGIN
@@ -12239,8 +13090,8 @@ index 42a73da..e67fa27 100644
 +    BEGIN
 +      VALUE "FileDescription", "Moon"
 +      VALUE "ProductName", "Moon"
-+      VALUE "FileVersion", "1.2.0"
-+      VALUE "ProductVersion", "1.2.0"
++      VALUE "FileVersion", "1.3.0"
++      VALUE "ProductVersion", "1.3.0"
 +      VALUE "LegalCopyright", "Built on Zeron (MIT). See LICENSE."
 +    END
 +  END

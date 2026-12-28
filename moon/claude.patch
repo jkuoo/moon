@@ -1,0 +1,205 @@
+diff --git a/crates/engine/src/agent_accounts/pins.rs b/crates/engine/src/agent_accounts/pins.rs
+index 7f7e444..0e052b0 100644
+--- a/crates/engine/src/agent_accounts/pins.rs
++++ b/crates/engine/src/agent_accounts/pins.rs
+@@ -216,6 +216,16 @@ impl crate::registry::RunEnvironment for PinRunEnvironment {
+             request.env.insert("ANTHROPIC_API_KEY".into(), key);
+             request.env.insert("ANTHROPIC_BASE_URL".into(), str_field(&slot.credentials, "baseUrl").unwrap_or_else(|| "https://api.anthropic.com".into()));
+         }
++        // Keep refresh and credential storage in Claude Code for a live login.
++        // An explicit cloud/broker environment must still take precedence.
++        if harness == HarnessId::ClaudeCode
++            && !request.env.keys().any(|key| key.starts_with("ANTHROPIC_")
++                || key.starts_with("CLAUDE_CODE_USE_") || key == "CLAUDE_CODE_OAUTH_TOKEN"
++                || key == "CLAUDE_CONFIG_DIR")
++            && self.0.live_account_key(harness, None).await.is_some()
++        {
++            request.env.insert("MOON_CLAUDE_SUBSCRIPTION".into(), "1".into());
++        }
+         MuseRunEnvironment(self.0.clone()).prepare(harness, chat_id, request).await
+     }
+ 
+diff --git a/crates/engine/src/agent_accounts/pins/tests.rs b/crates/engine/src/agent_accounts/pins/tests.rs
+index dc4d1df..abc73c7 100644
+--- a/crates/engine/src/agent_accounts/pins/tests.rs
++++ b/crates/engine/src/agent_accounts/pins/tests.rs
+@@ -70,6 +70,22 @@ fn request() -> zeron_proto::RunRequest {
+     .unwrap()
+ }
+ 
++fn only_live_marker(req: &zeron_proto::RunRequest) -> bool {
++    req.env.len() == 1 && req.env["MOON_CLAUDE_SUBSCRIPTION"] == "1"
++}
++
++#[tokio::test]
++async fn moon_leaves_a_standalone_gateway_alone_without_a_login() {
++    let tmp = tempfile::tempdir().unwrap();
++    let env = PinRunEnvironment(AgentAccounts::new(config(tmp.path())));
++    assert!(prepared(&env, "standalone").await.unwrap().env.is_empty());
++    write_live_claude(tmp.path(), "acct-a", "a@example.com");
++    let mut broker = request();
++    broker.env.insert("ANTHROPIC_AUTH_TOKEN".into(), "test-only".into());
++    env.prepare(HarnessId::ClaudeCode, None, &mut broker).await.unwrap();
++    assert_eq!(broker.env.len(), 1);
++}
++
+ struct Device {
+     _tmp: tempfile::TempDir,
+     accounts: AgentAccounts,
+@@ -154,7 +170,7 @@ async fn custom_claude_endpoint_follows_the_selected_key() {
+     assert_eq!(pinned.env[TOKEN_ENV], "live-token");
+     assert!(!pinned.env.contains_key("ANTHROPIC_BASE_URL"));
+     d.accounts.forget(HarnessId::ClaudeCode, &active.id).await.unwrap();
+-    assert!(prepared(&env, "chat").await.unwrap().env.is_empty());
++    assert!(only_live_marker(&prepared(&env, "chat").await.unwrap()));
+ }
+ 
+ #[tokio::test]
+@@ -166,10 +182,10 @@ async fn a_pinned_claude_chat_runs_on_its_saved_accounts_token_and_the_live_logi
+     let run = prepared(&env, "c1").await.unwrap();
+     assert_eq!(run.env.get(TOKEN_ENV).map(String::as_str), Some("at-b"));
+     assert_eq!(std::fs::read(config(d._tmp.path()).claude_creds_file()).unwrap(), live_before, "the live login is never touched");
+-    assert!(prepared(&env, "c2").await.unwrap().env.is_empty());
++    assert!(only_live_marker(&prepared(&env, "c2").await.unwrap()));
+     let mut titles = request();
+     env.prepare(HarnessId::ClaudeCode, None, &mut titles).await.unwrap();
+-    assert!(titles.env.is_empty());
++    assert!(only_live_marker(&titles));
+     let mut set = request();
+     set.env.insert(TOKEN_ENV.into(), "broker".into());
+     env.prepare(HarnessId::ClaudeCode, Some("c1"), &mut set).await.unwrap();
+@@ -183,7 +199,7 @@ async fn a_chat_pinned_to_the_live_login_or_a_gone_account_runs_as_without_a_pin
+     d.accounts.set_pin(HarnessId::ClaudeCode, "live", Some(&d.live));
+     d.accounts.set_pin(HarnessId::ClaudeCode, "gone", Some("no-such-account"));
+     for chat in ["live", "gone"] {
+-        assert!(prepared(&env, chat).await.unwrap().env.is_empty(), "{chat}");
++        assert!(only_live_marker(&prepared(&env, chat).await.unwrap()), "{chat}");
+         assert_eq!(env.credential(HarnessId::ClaudeCode, Some(chat)).await.as_deref(), Some("live"), "{chat}");
+     }
+ }
+@@ -203,7 +219,7 @@ async fn the_run_credential_follows_the_pin_so_a_parked_session_is_replaced() {
+     assert_ne!(env.credential(HarnessId::ClaudeCode, Some("c1")).await, Some(pinned));
+     d.accounts.set_pin(HarnessId::ClaudeCode, "c1", None);
+     assert_eq!(env.credential(HarnessId::ClaudeCode, Some("c1")).await.as_deref(), Some("live"));
+-    assert!(prepared(&env, "c1").await.unwrap().env.is_empty());
++    assert!(only_live_marker(&prepared(&env, "c1").await.unwrap()));
+     assert!(d.accounts.pins().is_empty(), "a taken-back pin isn't listed");
+     assert_eq!(env.credential(HarnessId::ClaudeCode, Some("c9")).await, None);
+ }
+@@ -274,7 +290,7 @@ async fn a_chats_first_run_asks_the_hook_once_and_a_pinned_chat_isnt_asked() {
+     d.accounts.set_pin(HarnessId::ClaudeCode, "c1", Some(&d.saved));
+     assert_eq!(prepared(&env, "c1").await.unwrap().env[TOKEN_ENV], "at-b");
+     assert_eq!(asked.load(Ordering::SeqCst), 0, "a pinned chat isn't asked");
+-    assert!(prepared(&env, "c2").await.unwrap().env.is_empty());
++    assert!(only_live_marker(&prepared(&env, "c2").await.unwrap()));
+     assert_eq!(asked.load(Ordering::SeqCst), 1);
+     let mut other = request();
+     env.prepare(HarnessId::Codex, Some("c2"), &mut other).await.unwrap();
+diff --git a/crates/harness/src/claude/mod.rs b/crates/harness/src/claude/mod.rs
+index 432f489..d12490b 100644
+--- a/crates/harness/src/claude/mod.rs
++++ b/crates/harness/src/claude/mod.rs
+@@ -458,6 +458,21 @@ impl ClaudeHarness {
+             });
+         }
+         let mut settings = serde_json::Map::new();
++        // Claude reads settings.json after inheriting the process environment.
++        // Override only provider fields, retaining permissions, hooks and tools.
++        // Never put a selected key or token on the command line.
++        if request.env.contains_key("MOON_CLAUDE_SUBSCRIPTION") {
++            settings.insert("env".into(), serde_json::json!({
++                "ANTHROPIC_BASE_URL": "https://api.anthropic.com",
++                "ANTHROPIC_AUTH_TOKEN": "",
++                "ANTHROPIC_API_KEY": "",
++                "ANTHROPIC_CUSTOM_HEADERS": "",
++                "CLAUDE_CODE_OAUTH_TOKEN": "",
++                "CLAUDE_CODE_USE_BEDROCK": "0",
++                "CLAUDE_CODE_USE_VERTEX": "0",
++                "CLAUDE_CODE_USE_FOUNDRY": "0",
++            }));
++        }
+         if option_is_on(&request.model_options, "fastMode") {
+             settings.insert("fastMode".into(), Value::Bool(true));
+         }
+@@ -497,9 +512,27 @@ impl ClaudeHarness {
+             cmd.env("CLAUDE_CODE_DISABLE_1M_CONTEXT", "1");
+         }
+         crate::apply_run_env(&mut cmd, &request.env);
+-        if request.env.contains_key("ANTHROPIC_API_KEY") && request.env.contains_key("ANTHROPIC_BASE_URL") {
+-            cmd.env_remove("ANTHROPIC_AUTH_TOKEN");
+-            cmd.env_remove("CLAUDE_CODE_OAUTH_TOKEN");
++        let key = request.env.contains_key("ANTHROPIC_API_KEY") && request.env.contains_key("ANTHROPIC_BASE_URL");
++        let pinned = request.env.contains_key("CLAUDE_CODE_OAUTH_TOKEN") && !key;
++        let live = request.env.contains_key("MOON_CLAUDE_SUBSCRIPTION");
++        if key || pinned || live {
++            for var in ["MOON_CLAUDE_SUBSCRIPTION", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS",
++                "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"] {
++                cmd.env_remove(var);
++            }
++            if !key {
++                cmd.env_remove("ANTHROPIC_API_KEY");
++                cmd.env("ANTHROPIC_BASE_URL", "https://api.anthropic.com");
++            }
++            if !pinned {
++                cmd.env_remove("CLAUDE_CODE_OAUTH_TOKEN");
++            }
++            if live {
++                // Host mode would disable the CLI's live OAuth store and refresh.
++                cmd.env_remove("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST");
++            } else {
++                cmd.env("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1");
++            }
+         }
+         cmd.args(Self::launch_args(request));
+         // Moon supplies the retained history on a cold launch. Leave the user's
+@@ -908,6 +941,8 @@ impl Harness for ClaudeHarness {
+     }
+     fn same_runtime(&self, live: &RunRequest, next: &RunRequest) -> bool {
+         live.cwd == next.cwd
++            && ["MOON_CLAUDE_SUBSCRIPTION", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"]
++                .iter().all(|&k| live.env.get(k) == next.env.get(k))
+             && compact_percent(live) == compact_percent(next)
+             && Self::launch_args(live) == Self::launch_args(next)
+             && caps_context_at_200k(live) == caps_context_at_200k(next)
+@@ -917,6 +952,8 @@ impl Harness for ClaudeHarness {
+     }
+     fn reconfigures_in_place(&self, live: &RunRequest, next: &RunRequest) -> bool {
+         live.cwd == next.cwd
++            && ["MOON_CLAUDE_SUBSCRIPTION", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"]
++                .iter().all(|&k| live.env.get(k) == next.env.get(k))
+             && compact_percent(live) == compact_percent(next)
+             && live.auto_approve == next.auto_approve
+             && caps_context_at_200k(live) == caps_context_at_200k(next)
+@@ -2559,6 +2596,32 @@ mod access_tests {
+         }
+     }
+ 
++    #[test]
++    fn moon_claude_account_isolated_from_standalone_settings() {
++        let mut live = request(AccessMode::FullAccess, true, false);
++        live.env.insert("MOON_CLAUDE_SUBSCRIPTION".into(), "1".into());
++        let args = ClaudeHarness::launch_args(&live);
++        let settings: Value = serde_json::from_str(&args[args.iter().position(|arg| arg == "--settings").unwrap() + 1]).unwrap();
++        assert_eq!(settings["env"]["ANTHROPIC_AUTH_TOKEN"], "");
++        assert_eq!(settings["env"]["ANTHROPIC_API_KEY"], "");
++        assert_eq!(settings["env"]["ANTHROPIC_BASE_URL"], "https://api.anthropic.com");
++        let mut pinned = request(AccessMode::FullAccess, true, false);
++        pinned.env.insert("CLAUDE_CODE_OAUTH_TOKEN".into(), "test-only".into());
++        let mut key = request(AccessMode::FullAccess, true, false);
++        key.env.insert("ANTHROPIC_API_KEY".into(), "test-only".into());
++        key.env.insert("ANTHROPIC_BASE_URL".into(), "https://example.invalid".into());
++        for run in [&live, &key, &pinned] {
++            let command = ClaudeHarness::build_command(std::path::Path::new("claude"), run, false);
++            let env = |name: &str| command.as_std().get_envs().find(|(k, _)| *k == name)
++                .and_then(|(_, v)| v).map(|v| v.to_string_lossy().into_owned());
++            assert_eq!(env("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST").is_some(), !run.env.contains_key("MOON_CLAUDE_SUBSCRIPTION"));
++            assert_eq!(env("ANTHROPIC_API_KEY").is_some(), run.env.contains_key("ANTHROPIC_API_KEY"));
++            assert_eq!(env("CLAUDE_CODE_OAUTH_TOKEN").is_some(), run.env.contains_key("CLAUDE_CODE_OAUTH_TOKEN"));
++            assert_eq!(env("ANTHROPIC_BASE_URL").as_deref(), Some(run.env.get("ANTHROPIC_BASE_URL").map_or("https://api.anthropic.com", String::as_str)));
++            assert!(!command.as_std().get_args().any(|a| a.to_string_lossy().contains("test-only")));
++        }
++    }
++
+     fn permission_args(request: &RunRequest) -> Vec<String> {
+         let args = ClaudeHarness::launch_args(request);
+         let mut out = Vec::new();

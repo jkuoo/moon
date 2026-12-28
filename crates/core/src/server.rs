@@ -17,6 +17,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{self, Config};
+use crate::strata;
 use crate::lock::{LockError, NamedLock};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -63,6 +64,9 @@ pub enum State {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
+    pub engine: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<serde_json::Value>,
     pub running: bool,
     pub healthy: bool,
     pub loading: bool,
@@ -151,7 +155,7 @@ fn with_ports(processes: &[(u32, u64)]) -> Vec<Proc> {
 
 /// The command line a running process was started with, asked of Windows directly
 /// (no helper program, so nothing flashes on screen and it takes microseconds).
-fn command_line(pid: u32) -> Option<String> {
+pub(crate) fn command_line(pid: u32) -> Option<String> {
     // SAFETY: plain Win32 calls. The buffer is ours and u64-aligned; the string
     // Windows describes is only read after checking that it lies inside that buffer.
     unsafe {
@@ -446,6 +450,9 @@ fn read_pid_file() -> Option<PidFile> {
 /// whether from the agent or `llamactl`), or `None` when no server is running or the
 /// one that runs was started some other way.
 pub fn tracked_pid() -> Option<u32> {
+    if let Some((pid, _)) = strata::tracked() {
+        return Some(pid);
+    }
     let pid = read_pid_file()?.pid;
     processes().iter().any(|(p, _)| *p == pid).then_some(pid)
 }
@@ -461,6 +468,18 @@ enum Answer {
 
 /// What `/health` answers at the configured address.
 fn answer_at(cfg: &Config, deadline: Instant) -> Answer {
+    if cfg.server.engine == "strata" {
+        return match get(cfg, "/health", deadline) {
+            Some((200, body)) => match serde_json::from_str::<serde_json::Value>(&body) {
+                Ok(h) if h["service"] == "strata" && h["status"] == "ok" => {
+                    if h["loaded"] == false { Answer::Loading } else { Answer::Ready }
+                }
+                _ => Answer::Nothing,
+            },
+            Some((503, _)) => Answer::Loading,
+            _ => Answer::Nothing,
+        };
+    }
     match get(cfg, "/health", deadline).map(|(code, _)| code) {
         Some(200) => Answer::Ready,
         Some(503) => Answer::Loading,
@@ -638,12 +657,21 @@ pub fn status(cfg: &Config) -> Status {
 /// so nothing is run or asked twice.
 pub fn status_from(cfg: &Config, processes: &[(u32, u64)], gpu: Option<Gpu>, probe: Probe) -> Status {
     let Probe { answer, model, context_window: served_context } = probe;
+    if cfg.server.engine == "strata" {
+        return strata::status(cfg, gpu, answer == Answer::Ready, answer == Answer::Loading, model, served_context);
+    }
     let procs = with_ports(processes);
     let running = !procs.is_empty();
     let tracked = read_pid_file().filter(|p| procs.iter().any(|proc| proc.pid == p.pid));
     let uptime_secs = tracked.as_ref().map(|p| now_unix().saturating_sub(p.started_unix));
     let tracked_pid = tracked.as_ref().map(|p| p.pid);
-    let (state, message) = describe(cfg, &procs, tracked_pid.zip(uptime_secs), answer);
+    let (state, mut message) = describe(cfg, &procs, tracked_pid.zip(uptime_secs), answer);
+    if let Some(actual) = served_context.filter(|&n| n != cfg.provider.context_window) {
+        message = format!(
+            "llama.cpp reports {actual} context tokens per slot. Moon requested {}. Check memory and parallel slots before continuing.",
+            cfg.provider.context_window
+        );
+    }
     let wanted_port = cfg.provider.host_port().map(|(_, port)| port);
     let pid = tracked_pid
         .or_else(|| procs.iter().find(|p| p.port.is_some() && p.port == wanted_port).map(|p| p.pid))
@@ -651,6 +679,8 @@ pub fn status_from(cfg: &Config, processes: &[(u32, u64)], gpu: Option<Gpu>, pro
     let ram_kb: u64 = processes.iter().map(|(_, kb)| kb).sum();
     let healthy = answer == Answer::Ready;
     Status {
+        engine: cfg.server.engine.clone(),
+        telemetry: None,
         running,
         healthy,
         loading: state == State::Loading,
@@ -688,6 +718,32 @@ fn launch_args(cfg: &Config) -> Vec<String> {
         s.port.to_string(),
     ]);
     args
+}
+
+/// New llama.cpp builds let us pin the fit planner's lower bound. Probe
+/// before passing the flag so old binaries still start. Read concurrently:
+/// the help text is larger than the default Windows pipe buffer.
+fn supports_fit_context(exe: &str) -> bool {
+    let Ok(mut child) = quiet(exe).arg("--help").stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+        return false;
+    };
+    let Some(pipe) = child.stdout.take() else { return false };
+    let reader = std::thread::spawn(move || {
+        let mut output = Vec::new();
+        pipe.take(2 * 1024 * 1024).read_to_end(&mut output).is_ok()
+            && String::from_utf8_lossy(&output).contains("--fit-ctx")
+    });
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        match child.try_wait() {
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Ok(Some(exit)) if exit.success() => return reader.join().unwrap_or(false),
+            _ => {
+                let _ = child.kill();
+                return false;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -786,6 +842,18 @@ pub fn start(cfg: &Config) -> Result<Started> {
         bail!(problem);
     }
     let lock = ControlLock::acquire()?;
+    if cfg.server.engine == "strata" {
+        if !processes().is_empty() {
+            bail!("Stop the running llama.cpp server before starting Strata.");
+        }
+        return strata::start(cfg);
+    }
+    if cfg.server.engine != "llama.cpp" {
+        bail!("Unrecognized local inference engine: {}", cfg.server.engine);
+    }
+    if strata::tracked().is_some() {
+        bail!("Stop the running Strata instance before starting llama.cpp.");
+    }
     // Looked at only now, with the lock held: a start that ran just before this one
     // has finished and its server is in the list.
     let processes = processes();
@@ -799,6 +867,9 @@ pub fn start(cfg: &Config) -> Result<Started> {
         StartPlan::Launch => {}
     }
     let s = &cfg.server;
+    if cfg.provider.is_local() && connect(&s.host, s.port, Instant::now() + Duration::from_millis(350)).is_some() {
+        bail!("Port {} is already occupied. Stop the other listener or choose a free port.", s.port);
+    }
     if !Path::new(&s.exe).is_file() {
         bail!("llama-server was not found at {}. Choose the server program on the Local model page.", s.exe);
     }
@@ -813,7 +884,13 @@ pub fn start(cfg: &Config) -> Result<Started> {
     std::fs::create_dir_all(crate::logs_dir())?;
     // The launch starts an empty log; keep the last run's, which says why it ended.
     keep_previous_log(&log_file(), &previous_log_file());
-    let args = launch_args(cfg);
+    let mut args = launch_args(cfg);
+    if args.windows(2).any(|p| (p[0] == "--fit" || p[0] == "-fit") && p[1] == "on")
+        && !args.iter().any(|p| p == "--fit-ctx" || p == "-fitc")
+        && supports_fit_context(&s.exe)
+    {
+        args.extend(["--fit-ctx".to_owned(), cfg.provider.context_window.to_string()]);
+    }
     // RUSTHARNESS_FORCE_WMI=1 skips the direct launch, to exercise the fallback by hand.
     let force_wmi = std::env::var_os("RUSTHARNESS_FORCE_WMI").is_some_and(|v| v == "1");
     let direct = if force_wmi {
@@ -1109,8 +1186,23 @@ fn plan_stop(procs: &[Proc], tracked: Option<u32>, port: u16) -> StopPlan {
 /// Any other llama-server is left running; if that is all there is, this fails and
 /// says what is running.
 pub fn stop() -> Result<usize> {
-    let port = Config::load().map(|cfg| cfg.server.port).unwrap_or(config::Server::default().port);
+    stop_for(&Config::load().unwrap_or_default())
+}
+
+pub fn is_running(cfg: &Config, pid: u32) -> bool {
+    if cfg.server.engine == "strata" {
+        strata::tracked().is_some_and(|(p, _)| p == pid)
+    } else {
+        processes().iter().any(|(p, _)| *p == pid)
+    }
+}
+
+pub fn stop_for(cfg: &Config) -> Result<usize> {
+    let port = cfg.server.port;
     let _lock = ControlLock::acquire()?;
+    if cfg.server.engine == "strata" {
+        return strata::stop(cfg);
+    }
     let procs = with_ports(&processes());
     let tracked = read_pid_file().map(|p| p.pid).filter(|pid| procs.iter().any(|p| p.pid == *pid));
     let pid = match plan_stop(&procs, tracked, port) {
@@ -1154,11 +1246,17 @@ fn tail_of(path: &Path, lines: usize) -> String {
 
 /// The last `lines` lines of the server log.
 pub fn log_tail(lines: usize) -> String {
+    if Config::load().is_ok_and(|cfg| cfg.server.engine == "strata") {
+        return strata::logs(lines, false);
+    }
     tail_of(&log_file(), lines)
 }
 
 /// The last `lines` lines of the log of the run before the current one.
 pub fn previous_log_tail(lines: usize) -> String {
+    if Config::load().is_ok_and(|cfg| cfg.server.engine == "strata") {
+        return strata::logs(lines, true);
+    }
     tail_of(&previous_log_file(), lines)
 }
 
@@ -1746,6 +1844,8 @@ mod tests {
     #[test]
     fn status_keeps_the_field_names_the_plugin_reads() {
         let status = Status {
+            engine: "llama.cpp".into(),
+            telemetry: None,
             running: true,
             healthy: false,
             loading: false,

@@ -9,6 +9,8 @@ type Setting = { id: string, key: string, kind: "text" | "number" | "switch", se
 type Status = { badge: string?, tone: string?, text: string? }
 
 local SETTINGS: { Setting } = {
+	{ id = "compact_at_percent", key = "agent.compact_at_percent", kind = "number", default = 75 },
+	{ id = "max_tool_rounds", key = "agent.max_tool_rounds", kind = "number", default = 0 },
 	{ id = "name", key = "provider.name", kind = "text", default = "local" },
 	{ id = "base_url", key = "provider.base_url", kind = "text", default = "http://127.0.0.1:8080/v1" },
 	{ id = "api_key", key = "provider.api_key", kind = "text", secret = true, default = "none" },

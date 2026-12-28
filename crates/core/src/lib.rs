@@ -4,6 +4,8 @@
 pub mod config;
 pub mod gguf;
 pub mod server;
+pub mod profiles;
+pub mod strata;
 pub mod setup;
 pub mod stats;
 pub mod usage;

@@ -4,6 +4,9 @@
 //! except `log`, which prints plain text, and `pick`, which waits for the person. The Zeron plugin and the agent both use it.
 
 mod pick;
+mod library;
+mod studio;
+mod benchmark;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -56,6 +59,13 @@ fn main() -> ExitCode {
 fn run(args: &[String]) -> Result<()> {
     let has = |flag: &str| args.iter().any(|a| a == flag);
     match args.first().map(String::as_str) {
+        Some("library") => library::command(&args[1..]),
+        Some("profile") => studio::command(&args[1..]),
+        Some("benchmark") => benchmark::command(&args[1..]),
+        Some("logs") => {
+            println!("{}",json!({"ok":true,"text":server::log_tail(160)}));
+            Ok(())
+        }
         Some("status") => {
             let cfg = Config::load()?;
             let status = server::status(&cfg);
@@ -79,18 +89,23 @@ fn run(args: &[String]) -> Result<()> {
             let cfg = Config::load()?;
             let stats = stats::collect(&cfg);
             if has("--json") {
-                println!("{}", serde_json::to_string(&stats)?);
+                let mut v=serde_json::to_value(&stats)?;
+                v["engine"]=json!(cfg.server.engine);
+                v["active_requests"]=v["server"]["telemetry"]["work"]["active"].as_u64().or(stats.server.slots_busy).map_or(Value::Null,Value::from);
+                println!("{v}");
             } else {
                 print_stats(&stats);
             }
             Ok(())
         }
         Some("start") => {
+            let _lease=rh_core::profiles::inference()?;
             let cfg = Config::load()?;
             println!("{}", start(&cfg, has("--wait"))?);
             Ok(())
         }
         Some("stop") => {
+            let _lease=rh_core::profiles::switching()?;
             let stopped = server::stop()?;
             let message = if stopped == 0 {
                 "The server was not running.".to_owned()
@@ -101,6 +116,7 @@ fn run(args: &[String]) -> Result<()> {
             Ok(())
         }
         Some("restart") => {
+            let _lease=rh_core::profiles::switching()?;
             let cfg = Config::load()?;
             server::stop()?;
             println!("{}", start(&cfg, has("--wait"))?);
@@ -202,7 +218,7 @@ fn start(cfg: &Config, wait: bool) -> Result<Value> {
     if wait {
         let deadline = Instant::now() + Duration::from_secs(240);
         while !server::is_healthy(cfg) {
-            if !server::processes().iter().any(|(running, _)| *running == pid) {
+            if !server::is_running(cfg,pid) {
                 bail!(
                     "the server exited while loading. Last log lines:\n{}",
                     server::log_tail(15)

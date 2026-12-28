@@ -125,17 +125,26 @@ pub fn collect(cfg: &Config) -> Stats {
     } else {
         server_processes(&sample.processes)
     };
-    let status = server::status_from(cfg, &servers, gpu.as_ref().map(GpuStats::basic), probe);
+    let mut status = server::status_from(cfg, &servers, gpu.as_ref().map(GpuStats::basic), probe);
     if let Some(latest) = usage.latest.as_mut() {
         latest.working = still_working(latest, &sample.processes);
     }
-    let server_cpu = status
-        .pid
-        .filter(|_| status.running)
-        .and_then(|pid| sample.processes.iter().zip(&sample.cpu).find(|(p, _)| p.pid == pid))
-        .map(|(_, cpu)| round1(*cpu));
+    let server_cpu = status.pid.filter(|_| status.running).and_then(|pid| {
+        if status.engine == "strata" {
+            // The runtime owner, HTTP service, native engine and optional
+            // image reader are separate processes. Ignore unrelated Python.
+            let (cpu, bytes) = tree_usage(pid, &sample.processes, &sample.cpu)?;
+            status.server_ram_mb = Some(bytes / MB);
+            Some(round1(cpu))
+        } else {
+            sample.processes.iter().zip(&sample.cpu).find(|(p, _)| p.pid == pid).map(|(_, cpu)| round1(*cpu))
+        }
+    });
     // Slots are only meaningful from a server that has finished loading.
-    let slots = slots.filter(|_| status.healthy);
+    let slots = slots.or_else(|| {
+        let work = &status.telemetry.as_ref()?["work"];
+        Some((work["slots_effective"].as_u64()?, work["active"].as_u64()?))
+    }).filter(|_| status.healthy);
     let own_name = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.file_name().map(|n| n.to_string_lossy().into_owned()))
@@ -243,6 +252,7 @@ fn count_slots(body: &str) -> Option<(u64, u64)> {
 #[derive(Debug, Clone, PartialEq)]
 struct ProcessTimes {
     pid: u32,
+    parent: u32,
     /// When the process started; with the pid it tells a process from a later one
     /// that got the same pid.
     created: i64,
@@ -250,6 +260,22 @@ struct ProcessTimes {
     /// User plus kernel time so far, in 100 ns units.
     cpu: u64,
     working_set: u64,
+}
+
+fn tree_usage(pid: u32, processes: &[ProcessTimes], loads: &[f64]) -> Option<(f64, u64)> {
+    let root = processes.iter().find(|p| p.pid == pid)?;
+    let mut tree = std::collections::HashMap::from([(pid, root.created)]);
+    loop {
+        let count = tree.len();
+        for p in processes {
+            if tree.get(&p.parent).is_some_and(|created| *created <= p.created) {
+                tree.insert(p.pid, p.created);
+            }
+        }
+        if count == tree.len() { break; }
+    }
+    Some(processes.iter().zip(loads).filter(|(p, _)| tree.contains_key(&p.pid))
+        .fold((0.0, 0), |(cpu, bytes), (p, load)| (cpu + *load, bytes + p.working_set)))
 }
 
 struct Sample {
@@ -383,7 +409,7 @@ mod win {
         image_name: UnicodeString,
         _base_priority: i32,
         unique_process_id: usize,
-        _inherited_from_unique_process_id: usize,
+        inherited_from_unique_process_id: usize,
         _handle_count: u32,
         _session_id: u32,
         _unique_process_key: usize,
@@ -515,6 +541,7 @@ mod win {
                 String::new()
             };
             list.push(ProcessTimes {
+                parent: u32::try_from(entry.inherited_from_unique_process_id).unwrap_or(u32::MAX),
                 pid: u32::try_from(entry.unique_process_id).unwrap_or(u32::MAX),
                 created: entry.create_time,
                 name,
@@ -536,7 +563,19 @@ mod tests {
     use crate::fake_server::{self, FakeServer, Reply};
 
     fn proc(pid: u32, created: i64, name: &str, cpu: u64, working_set: u64) -> ProcessTimes {
-        ProcessTimes { pid, created, name: name.to_owned(), cpu, working_set }
+        ProcessTimes { pid, parent: 0, created, name: name.to_owned(), cpu, working_set }
+    }
+
+    #[test]
+    fn strata_counts_only_the_owned_process_tree_in_any_order() {
+        let p = [
+            ProcessTimes { parent: 2, ..proc(3, 13, "strata.exe", 0, 400 * MB) },
+            ProcessTimes { parent: 1, ..proc(2, 12, "python.exe", 0, 80 * MB) },
+            proc(1, 10, "python.exe", 0, 10 * MB),
+            proc(7, 11, "python.exe", 0, 100 * MB),
+            ProcessTimes { parent: 1, ..proc(8, 5, "other.exe", 0, 60 * MB) },
+        ];
+        assert_eq!(tree_usage(1, &p, &[5., 2., 1., 9., 10.]), Some((8., 490 * MB)));
     }
 
     #[test]

@@ -8,7 +8,7 @@ Moon 1.1.0 and later support automatic updates for the installed desktop and its
 
 - **Settings → About → Automatic updates** is on by default. After startup, Moon checks the latest stable release on [jkuoo/moon](https://github.com/jkuoo/moon/releases) about every six hours. The check sends no chats, account information or project paths.
 - Moon downloads a newer installer in the background and checks its length and SHA-256 against GitHub's release metadata. This trusts the repository's release publishers and GitHub over HTTPS. The installer has no Authenticode signature.
-- When the update is ready, close Moon and its CLI with all chats idle. The engine gets time to shut down. If work is running or a program file is busy, the update waits for another exit. There is no forced restart.
+- A notification and a download icon in the title bar appear when the update is verified. Choose **Restart to update** from either place or from **Settings → About**. Moon checks that chats are idle and the CLI is closed, then installs and reopens. Dismissing the notification leaves the icon available. If you close Moon normally, the update installs on an idle exit and the app stays closed. Moon confirms the installed version on launch.
 - **Check now** works with automatic updates off. Choose **Download** for a one-time install on exit, or **Cancel update** before closing. Turning off automatic updates cancels an automatic download or pending install. Portable builds offer a release check and a GitHub link.
 
 ## Moon in the terminal
@@ -90,11 +90,29 @@ Moon is an independent build of [Zeron](https://github.com/zeronsh/zeron) (MIT) 
 - The first start opens the centered Moon start page. Existing profiles can reopen the last chat. Local model setup stays in the sidebar. The title bar indicator and floating card only appear after a successful local file check, including any selected image projector.
 - `zeron.exe` and the internal names stay, so that a new Zeron release can be taken over with few conflicts.
 
+## Local agent
+
+In the Settings sidebar, choose **Local model** under **Plugins** and set **Tool rounds per message**. Zero, the default, lets the agent continue until it finishes or you press **Stop**. Errors can still end a turn. A positive number sets a cap starting with the next message. Existing explicit caps are preserved. The equivalent setting in `~/.rustharness/config.toml` is `max_tool_rounds = 0` under `[agent]`.
+
+Each model reply requesting tools counts once, even with several calls. Text continuations and context summaries do not count. Permission prompts still apply. A short sequence of tool calls repeated four times triggers a warning in chat. This can happen during intentional polling, so the warning leaves you in control of stopping the task.
+
+In **Local model → Models**, choose **llama.cpp** or **Strata**. Use **Import model** for local files or **Download** to choose a Hugging Face variant. For a split GGUF, select the first shard and keep all shards together. Strata checks compatibility with its own planner. A GGUF supported by llama.cpp may need a different quantization or additional components for Strata.
+
+Choose **Load model** or pick a prepared model from chat. Changing the settings tab alone leaves the current server running. If a turn is active, let it finish or press **Stop** before switching. Moon checks readiness and context before committing the switch. The next message continues in the same chat. **Settings**, **Benchmark** and **Log** manage tuning, measure local performance with synthetic prompts, and show diagnostics. A benchmark uses the current context limit and varies the prompt length.
+
+Moon keeps the active configuration in `~/.rustharness/config.toml`, engine and model preferences in `local-profiles.json` beside it, and Strata control files under `~/.rustharness/strata/`. Downloaded files and imported external files have different removal actions. Check the confirmation text before removing a model.
+
+## Connected accounts on Windows
+
+Use the **Refresh models** arrow beside the provider tabs after connecting an account. Search the model picker by name or provider model ID. Moon keeps distinct Claude versions in the list when discovery returns only a subset. Codex supplies visible models across pages. Devin groups speed and reasoning variants under the model's settings. A listed model may still require access on the selected account. **Choose model** appears when a chat's previous local selection is unavailable. Choose another local model or explicitly select a different provider to continue.
+
+Choose a signed-in account in the model picker for subscription usage. An API key uses separate billing. Moon scopes Claude routing to the selected account and leaves standalone Claude settings alone. The desktop apps can be closed or absent. The provider command-line runtimes still need to be installed through **Settings → Providers** or separately. Windows discovery skips private Codex desktop binaries to avoid interfering with updates.
+
 ## Building it
 
 1. Get a copy of Zeron's source at the wanted tag, outside this folder, and put an empty file named `.moon-source` in it.
 2. `cargo build --release` in this workspace.
-3. `node moon/prepare.js <source>` applies `moon.patch`, copies `moon_rewind.rs`, `moon_transfer.rs`, `moon_history.rs`, `moon_update.rs`, `moon_usage.rs`, `usage.luau`, `import.luau` and the two Moon plugins into place, then runs `rename.js`. The Windows build uses `renderer.js` to prepare a private copy of the locked zgx GPU crate for fractional letter positioning. It reads the pinned Cargo checkout and fetches dependencies if missing.
+3. `node moon/prepare.js <source>` applies `moon.patch`, `claude.patch` and `runtime.patch`, copies Moon's Rust and Luau modules and the two plugins into place, then runs `rename.js`. The Windows build uses `renderer.js` to prepare a private copy of the locked zgx GPU crate for fractional letter positioning. It reads the pinned Cargo checkout and fetches dependencies if missing. The `--patch-only` editing workflow omits the two provider patches so regenerating `moon.patch` keeps them separate.
 4. `moon/build.sh <source> <output folder>` from Git Bash. The output folder must not exist yet.
 5. `<output folder>\zeron.exe --verify-package` must exit 0.
 
@@ -106,7 +124,7 @@ To change Zeron's code, use a second copy, so that unchanged files in `<source>`
 
 ## Making the installer
 
-Run `moon/installer.sh <source> <output folder of the build> <folder for the installer>` from Git Bash. It needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`) and makes `Moon-1.2.0-setup.exe` from `moon.iss`. It installs for one user without administrator rights. Installing and uninstalling end a running Moon. Uninstalling keeps chats (`%LOCALAPPDATA%\Moon`), interface preferences (`%APPDATA%\Moon`) and local model settings (`%USERPROFILE%\.rustharness`).
+Run `moon/installer.sh <source> <output folder of the build> <folder for the installer>` from Git Bash. It needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`) and makes `Moon-1.3.0-setup.exe` from `moon.iss`. It installs for one user without administrator rights. Installing and uninstalling end a running Moon. Uninstalling keeps chats (`%LOCALAPPDATA%\Moon`), interface preferences (`%APPDATA%\Moon`) and local model settings (`%USERPROFILE%\.rustharness`).
 
 ### Publishing an update
 

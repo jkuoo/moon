@@ -70,7 +70,7 @@ local function joined(parts: { string }, otherwise: string): string
 	return if #parts > 0 then table.concat(parts, " · ") else otherwise
 end
 
-return function(zeron: any, server: any, stats: any)
+return function(zeron: any, server: any, stats: any, studio: any)
 	local M = {}
 	M.words = words
 
@@ -98,7 +98,10 @@ return function(zeron: any, server: any, stats: any)
 			min_w = 0,
 			Button {
 				function(): string
-					return if server.acting() == verb then server.ACTING[verb] else label
+					if server.acting() == verb then return server.ACTING[verb] end
+					if verb == "start" and server.phase() == "stopped" then return "Load model" end
+					if verb == "stop" and server.phase() == "running" then return "Unload" end
+					return label
 				end,
 				tone = "secondary",
 				size = "xs",
@@ -113,6 +116,16 @@ return function(zeron: any, server: any, stats: any)
 		}
 	end
 
+	local function jump(tab: string, label: string): Node
+		return ui.div {
+			grow = 1, min_w = 0,
+			Button {
+				label, size = "xs", tone = "ghost", w_full = true,
+				on_click = function() studio.open(tab) end,
+			},
+		}
+	end
+
 	local function standing(): Node
 		return ui.column {
 			w_full = true,
@@ -123,7 +136,8 @@ return function(zeron: any, server: any, stats: any)
 				items = "center",
 				words(function(): string
 					local model = server.text("model") or server.text("configured_model") or model_set:get()
-					return if type(model) == "string" and model ~= "" then model else "No local model configured"
+					local engine = studio.engine_name(server.text("engine") or studio.profile:get().active_engine)
+					return if type(model) == "string" and model ~= "" then engine .. " · " .. model else engine
 				end, "$text.primary", { grow = 1, min_w = 0, truncate = true }),
 				words(function(): string
 					local seconds = server.number("uptime_secs")
@@ -138,13 +152,26 @@ return function(zeron: any, server: any, stats: any)
 				action("stop", "Stop"),
 				action("restart", "Restart"),
 			},
+			ui.row {
+				w_full=true, gap="$space.1", items="center",
+				jump("models", "Switch model"), jump("settings", "Settings"), jump("logs", "Log"),
+			},
+			ui.show(function() return server.phase() == "loading" end,
+				progress.ProgressBar {
+					w_full=true, label="Model loading progress",
+					value=function(): number?
+						local r = reading()
+						local n = server.number("loading_percent") or (if r then r.loading_percent else nil)
+						return if n then math.clamp(n / 100,0,1) else nil
+					end,
+				}),
 			ui.show(
 				function(): boolean
 					local phase = server.phase()
 					return server.unset() and phase ~= "running" and phase ~= "loading"
 				end,
 				words(
-					"Not set up yet. Open Local model in the sidebar to choose the llama.cpp server program and a model.",
+					"Open Local model to choose an engine and model.",
 					"$text.secondary",
 					{ wrap = true }
 				)
@@ -320,6 +347,28 @@ return function(zeron: any, server: any, stats: any)
 				end
 				return joined(parts, "—")
 			end),
+			ui.show(function()
+				local r = reading()
+				return r ~= nil and r.active_requests ~= nil
+			end, pair("Active requests",function()
+				local r = reading()
+				return if r and r.active_requests then format.whole(r.active_requests) else "—"
+			end)),
+			ui.show(function()
+				local r = reading()
+				return r ~= nil and r.acceptance_rate ~= nil
+			end, pair("Draft acceptance",function()
+				local r = reading()
+				return if r and r.acceptance_rate then format.percent(r.acceptance_rate,true) else "—"
+			end)),
+			ui.show(function()
+				local r = reading()
+				return r ~= nil and (r.prompt_tps ~= nil or r.generation_tps ~= nil)
+			end, pair("Prompt / generation",function()
+				local r = reading()
+				return (if r and r.prompt_tps then format.speed(r.prompt_tps) else "—") .. " / " ..
+					(if r and r.generation_tps then format.speed(r.generation_tps) else "—")
+			end)),
 			ui.show(
 				function(): boolean
 					local now = reading()
@@ -389,10 +438,15 @@ return function(zeron: any, server: any, stats: any)
 						if c and c.last_in and c.last_out then
 							table.insert(parts, "Last reply " .. format.reply(c.last_in, c.last_out))
 						end
-						if c and c.speed then
-							table.insert(parts, format.speed(c.speed))
-						end
 						return joined(parts, "No reply yet")
+					end),
+					pair("Last prompt",function()
+						local c = now()
+						return if c and c.prompt_speed then format.speed(c.prompt_speed) else "—"
+					end),
+					pair("Last generation",function()
+						local c = now()
+						return if c and c.speed then format.speed(c.speed) else "—"
 					end),
 				}
 			),

@@ -161,7 +161,7 @@ impl ConfigToml {
         ConfigToml {
             base_url: base_url.to_string(),
             model: "mock-model".to_string(),
-            max_tool_rounds: 60,
+            max_tool_rounds: 0,
             reasoning_levels: None,
             context_window: 65536,
             max_output_tokens: 16384,

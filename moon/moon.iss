@@ -11,7 +11,7 @@
 #ifndef OutputDir
   #define OutputDir "."
 #endif
-#define AppVersion "1.2.0"
+#define AppVersion "1.3.0"
 
 [Setup]
 AppId={{E69AD026-3115-4650-BB24-288E3C131839}
@@ -66,6 +66,7 @@ Root: HKCU; Subkey: "Software\Classes\moon\DefaultIcon"; ValueType: string; Valu
 Root: HKCU; Subkey: "Software\Classes\moon\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\zeron.exe"" ""%1"""
 
 [Run]
+Filename: "{app}\zeron.exe"; Flags: nowait skipifnotsilent; Check: RestartAfterUpdate
 Filename: "{app}\zeron.exe"; Description: "{cm:LaunchProgram,Moon}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
@@ -78,6 +79,12 @@ Type: filesandordirs; Name: "{app}\beta"
 function ManualSetup: Boolean;
 begin
   Result := ExpandConstant('{param:MOONAUTO|0}') <> '1';
+end;
+
+// Only a user-requested update should reopen the app after setup succeeds.
+function RestartAfterUpdate: Boolean;
+begin
+  Result := (not ManualSetup) and (ExpandConstant('{param:MOONRESTART|0}') = '1');
 end;
 
 // Opening an existing executable for exclusive write fails while it is

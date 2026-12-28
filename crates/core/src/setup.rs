@@ -139,6 +139,10 @@ pub fn usual_places() -> Vec<Place> {
         return std::env::split_paths(&list).map(|d| Place::new(d, 4)).collect();
     }
     let mut places = Vec::new();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        places.push(Place::new(PathBuf::from(local).join("Moon-Qwen"), 3));
+    }
+    places.extend(crate::profiles::directories().into_iter().map(|dir| Place::new(dir, 4)));
     for drive in fixed_drives() {
         if let Ok(entries) = std::fs::read_dir(&drive) {
             for entry in entries.flatten() {
@@ -622,6 +626,7 @@ pub fn plan(cfg: &Config, choice: &Choice) -> Result<Applied> {
     let list = |items: &[String]| serde_json::to_string(items).unwrap_or_else(|_| "[]".into());
     let mmproj_text = mmproj.as_deref().map(display).unwrap_or_default();
     let changes: Vec<(String, String)> = [
+        ("server.engine", "llama.cpp".to_string()),
         ("server.exe", display(&server)),
         ("server.model_path", display(&model.path)),
         ("server.mmproj_path", mmproj_text.clone()),

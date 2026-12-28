@@ -45,8 +45,9 @@ local function glyph(phase: string): Node
 	}
 end
 
-return function(zeron: any, server: any, llamactl: any, setup: any): (props: { [string]: any }) -> Node
+return function(zeron: any, server: any, llamactl: any, setup: any, studio: any): (props: { [string]: any }) -> Node
 	local setup_view = require("./setup_view")(setup, server)
+	local view = require("./studio_view")(studio, server)
 	local model_set = zeron.setting("model")
 	local url_set = zeron.setting("base_url")
 
@@ -56,7 +57,7 @@ return function(zeron: any, server: any, llamactl: any, setup: any): (props: { [
 	end
 
 	local function where(): string
-		local parts: { string } = {}
+		local parts: { string } = {studio.engine_name(server.text("engine") or studio.profile:get().active_engine)}
 		local model = server.text("model") or server.text("configured_model") or set(model_set)
 		local url = server.text("base_url") or set(url_set)
 		local pid = server.number("pid")
@@ -104,6 +105,9 @@ return function(zeron: any, server: any, llamactl: any, setup: any): (props: { [
 				tone = "quiet",
 				on_click = function()
 					server.refresh()
+					studio.refresh(studio.engine:peek())
+					studio.list()
+					studio.poll()
 				end,
 			},
 		}
@@ -284,9 +288,10 @@ return function(zeron: any, server: any, llamactl: any, setup: any): (props: { [
 		local log_height = 0
 
 		server.refresh()
+		studio.start_page()
 		server.read_log()
 		setup.check(function(json: any)
-			if json.needed == true then
+			if json.needed == true and studio.engine:peek() ~= "strata" then
 				setup.scan()
 			end
 		end)
@@ -398,14 +403,22 @@ return function(zeron: any, server: any, llamactl: any, setup: any): (props: { [
 			}
 		end
 
+		local function tab(key: string): () -> boolean
+			return function() return studio.tab:get() == key end
+		end
 		return ui.column {
 			class = "local-model-page",
 			w_full = true,
 			h_full = true,
 			selectable = true,
+			ui.show(function() return studio.confirm:get() ~= false or studio.notice:get() ~= false or studio.busy:get() ~= "" end,
+				ui.column {w_full=true, items="center", px="$space.6", pt="$space.3",
+					ui.div {w_full=true,max_w=ui.raw(MEASURE,"align with local settings"),view.notifications()},
+				}),
 			ui.scroll {
 				w_full = true,
-				h_full = true,
+				grow = 1,
+				min_h = 0,
 				fade = { 16, 16 },
 				fade_overflow = true,
 				ui.column {
@@ -420,28 +433,26 @@ return function(zeron: any, server: any, llamactl: any, setup: any): (props: { [
 						max_w = ui.raw(MEASURE, "a settings page's measure, widened for the log"),
 						gap = "$space.5",
 						head(),
+						view.engine(),
 						setup_view.saved(),
 						trouble(),
 						notice(),
-						ui.show(function(): boolean
-							return setup.showing()
-						end, setup_view.form()),
-						ui.show(
-							function(): boolean
-								return not setup.needed()
-							end,
-							ui.column {
-								w_full = true,
-								gap = "$space.5",
-								stalled(),
-								standing(),
-								readings(),
-								ui.show(function(): boolean
-									return setup.known() and not setup.editing()
-								end, setup_view.current()),
-								log_section(),
-							}
-						),
+						stalled(),
+						standing(),
+						view.download_progress(),
+						view.tabs(),
+						ui.show(tab("models"),ui.column {w_full=true,gap="$space.4",
+							view.models(),
+							ui.show(function(): boolean
+								return studio.engine:get()=="llama.cpp" and setup.showing()
+							end, setup_view.form()),
+							ui.show(function(): boolean
+								return studio.engine:get()=="llama.cpp" and setup.known() and not setup.needed() and not setup.editing()
+							end, setup_view.current()),
+						}),
+						ui.show(tab("settings"),view.settings()),
+						ui.show(tab("benchmark"),ui.column {w_full=true,gap="$space.4",view.benchmark(),readings()}),
+						ui.show(tab("logs"),log_section()),
 					},
 				},
 			},

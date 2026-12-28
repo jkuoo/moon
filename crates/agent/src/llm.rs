@@ -195,7 +195,7 @@ pub async fn stream_chat(
         };
         let Some(chunk) = chunk else { break };
         let chunk = chunk
-            .map_err(|e| LlmError::Other(format!("The model server's reply was cut off: {e}")))?;
+            .map_err(|e| LlmError::Unreachable(format!("The model server's reply was cut off: {e}")))?;
         first_chunk.get_or_insert_with(Instant::now);
         chunks += 1;
         buffer.extend_from_slice(&chunk);
@@ -213,7 +213,7 @@ pub async fn stream_chat(
         done = reply.line(&String::from_utf8_lossy(&buffer), on_delta)?;
     }
     if !done && reply.completion.finish_reason.is_empty() {
-        return Err(LlmError::Other(
+        return Err(LlmError::Unreachable(
             "The model server's reply ended before it was complete.".into(),
         ));
     }

@@ -230,10 +230,10 @@ fn wide(text: &str) -> Vec<u16> {
 pub fn kind(what: &str) -> Option<(&'static str, &'static [(&'static str, &'static str)])> {
     Some(match what {
         "server" => (
-            "Choose llama-server.exe (in the llama.cpp folder)",
-            &[("llama.cpp server (llama-server.exe)", "llama-server.exe"), ("Programs (*.exe)", "*.exe")],
+            "Choose llama-server.exe or Strata Terminal's strata.py",
+            &[("Inference engines", "llama-server.exe;strata.py;strata.cmd"), ("Programs (*.exe)", "*.exe")],
         ),
-        "model" => ("Choose the model file (.gguf)", &[("Model files (*.gguf)", "*.gguf")]),
+        "model" => ("Choose the model file", &[("Model files", "*.gguf;*.strata;*.json")]),
         "mmproj" => (
             "Choose the image file for the model (mmproj .gguf)",
             &[("Image files (*mmproj*.gguf)", "*mmproj*.gguf"), ("All model files (*.gguf)", "*.gguf")],
