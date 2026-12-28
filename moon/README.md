@@ -55,6 +55,9 @@ Use `cargo build --release --locked -p moon` to build just the terminal client. 
 - **SWE-2.1 Ultrafast** uses Devin’s session model and speed controls together. Moon checks that Devin applied Ultrafast before submitting your request. If the session doesn’t offer it, you can refresh the models or choose another speed.
 - **Devin sign-in** retries transient status checks and allows up to five seconds for a successful browser login to finish writing its private file.
 
+- **Check API & fallback** is in **Settings → Providers → Claude Code → …** beside a saved local API key. Choose a model or type its exact ID and select **Test model**. This sends a short, potentially billable streaming request to the saved endpoint. It never sends your chat or uses a backup account.
+- **Continue failed replies with** lets you select a connected Claude Pro account for that key. Select **Save fallback** to opt in, or **Off** to disable it. On a reported HTTP 429 or 5xx, Moon can switch once per run at a safe tool boundary. It sends the retained conversation and current request attachments to Pro, keeps the model and permissions, and uses Pro quota. Explicitly pinned chats keep their chosen account. A new run still starts with the default account. Check interrupted actions before repeating them.
+
 ## Context and usage
 
 - Hover over the ring beside the model in a chat. While a reply is running, Moon shows the most recent provider reading or a waiting message. Some agents report only tokens, only capacity, or neither. The percentage measures the current context, including previous messages.
@@ -112,7 +115,7 @@ Choose a signed-in account in the model picker for subscription usage. An API ke
 
 1. Get a copy of Zeron's source at the wanted tag, outside this folder, and put an empty file named `.moon-source` in it.
 2. `cargo build --release` in this workspace.
-3. `node moon/prepare.js <source>` applies `moon.patch`, `claude.patch` and `runtime.patch`, copies Moon's Rust and Luau modules and the two plugins into place, then runs `rename.js`. The Windows build uses `renderer.js` to prepare a private copy of the locked zgx GPU crate for fractional letter positioning. It reads the pinned Cargo checkout and fetches dependencies if missing. The `--patch-only` editing workflow omits the two provider patches so regenerating `moon.patch` keeps them separate.
+3. `node moon/prepare.js <source>` applies `moon.patch`, `claude.patch`, `runtime.patch` and `fallback.patch`, copies Moon's Rust and Luau modules and the two plugins into place, then runs `rename.js`. The Windows build uses `renderer.js` to prepare a private copy of the locked zgx GPU crate for fractional letter positioning. It reads the pinned Cargo checkout and fetches dependencies if missing. The `--patch-only` editing workflow omits the provider patches so regenerating `moon.patch` keeps them separate.
 4. `moon/build.sh <source> <output folder>` from Git Bash. The output folder must not exist yet.
 5. `<output folder>\zeron.exe --verify-package` must exit 0.
 
