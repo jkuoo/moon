@@ -7,6 +7,7 @@ const { execFileSync } = require('node:child_process');
 if (!process.argv[2]) throw new Error('Supply a prepared Moon source checkout');
 const ui = path.resolve(process.argv[2], 'apps/zgx/ui');
 const modules = {
+  Instructions: 'screens/settings/instructions.luau',
   Update: 'screens/shell/moon_update.luau', Moon: 'ds/moon.luau', Usage: 'screens/settings/usage.luau',
   Sessions: 'account/sessions.luau', Material: 'ds/material.luau',
   Store: 'screens/chat/store.luau', Asks: 'screens/chat/asks.luau',

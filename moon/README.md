@@ -36,6 +36,20 @@ The CLI connects to the local desktop engine and starts it if necessary. The sam
 
 Use `cargo build --release --locked -p moon` to build just the terminal client. The development binary expects Moon to be installed in its default Windows location or already running.
 
+## AI instructions
+
+Open **Settings → AI Instructions**, choose where a rule applies, then select **Save instructions**. To remove it, clear the text and save. **Revert** discards unsaved changes in the editor.
+
+| Scope | Applies to |
+| --- | --- |
+| Global | Every provider on this device, including local models |
+| Provider | All accounts and models from one provider |
+| Project | One folder and its subfolders, across providers |
+
+Moon combines the three scopes on the next turn. For conflicts it asks the model to prioritize project instructions, then provider instructions, then global instructions. When saved folders overlap, the closest folder wins. Instructions are preferences. Existing tool permissions and approval checks still apply.
+
+The IDE and Moon CLI use the same engine profile. On Windows, settings live in `%LOCALAPPDATA%\Moon\ai-instructions.json`. Each scope holds up to 4,000 UTF-16 code units. The local agent adds preferences to its system prompt alongside the working folder's `AGENTS.md`. Claude Code supports appended instructions and Codex accepts developer instructions. For agents without a dedicated instruction channel, including Devin, Moon sends the preferences as context with a regular prompt. A provider can retain earlier context after an edit. Avoid entering secrets.
+
 ## Chat controls
 
 - **Settings → Account switching** has an opt-in switch for each supported provider. When Moon sees an exhausted allowance or a blocked turn it asks the provider to activate another saved login once idle. The login changes for the provider on this device. Moon skips known exhausted, signed-out and unswitchable accounts. Keep requests on the same provider. Check the active account and retry a stopped turn manually to avoid running tools twice.
@@ -115,7 +129,7 @@ Choose a signed-in account in the model picker for subscription usage. An API ke
 
 1. Get a copy of Zeron's source at the wanted tag, outside this folder, and put an empty file named `.moon-source` in it.
 2. `cargo build --release` in this workspace.
-3. `node moon/prepare.js <source>` applies `moon.patch`, `claude.patch`, `runtime.patch` and `fallback.patch`, copies Moon's Rust and Luau modules and the two plugins into place, then runs `rename.js`. The Windows build uses `renderer.js` to prepare a private copy of the locked zgx GPU crate for fractional letter positioning. It reads the pinned Cargo checkout and fetches dependencies if missing. The `--patch-only` editing workflow omits the provider patches so regenerating `moon.patch` keeps them separate.
+3. `node moon/prepare.js <source>` applies `moon.patch`, `claude.patch`, `runtime.patch`, `fallback.patch` and `instructions.patch`, copies Moon's Rust and Luau modules and the two plugins into place, then runs `rename.js`. The Windows build uses `renderer.js` to prepare a private copy of the locked zgx GPU crate for fractional letter positioning. It reads the pinned Cargo checkout and fetches dependencies if missing. The `--patch-only` editing workflow omits the provider patches so regenerating `moon.patch` keeps them separate.
 4. `moon/build.sh <source> <output folder>` from Git Bash. The output folder must not exist yet.
 5. `<output folder>\zeron.exe --verify-package` must exit 0.
 

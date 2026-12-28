@@ -1,0 +1,247 @@
+diff --git a/apps/zgx/src/plugins/mod.rs b/apps/zgx/src/plugins/mod.rs
+index e7dc34e..401c70b 100644
+--- a/apps/zgx/src/plugins/mod.rs
++++ b/apps/zgx/src/plugins/mod.rs
+@@ -3965,6 +3965,28 @@ impl Bridge {
+                 }
+             }
+         });
++        host.async_action("sessions.instructions", |args| {
++            let allowed = crate::plugins::preview::refuse("sessions.instructions");
++            let params = value_json(&args);
++            async move {
++                allowed?;
++                let data = engine::get().call("MoonInstructions", params).await?;
++                Ok(Value::from_json(&data.to_string()).unwrap_or(Value::Nil))
++            }
++        });
++        host.async_action("sessions.instruction_folder", {
++            let me = me.clone();
++            move |_| {
++                let me = me.clone();
++                let allowed = crate::plugins::preview::refuse("sessions.instruction_folder");
++                async move {
++                    allowed?;
++                    let dialogs = me.upgrade().map(|b| b.dialogs.clone()).ok_or("The window closed")?;
++                    let path = dialogs.open_folder(zgx_desktop::FileDialogOptions::new("Choose a project folder".to_string())).await.map_err(|e| e.to_string())?;
++                    Ok(path.map(|p| Value::from(p.to_string_lossy().as_ref())).unwrap_or(Value::Nil))
++                }
++            }
++        });
+         host.async_action("plugins.setting_folder", {
+             let me = me.clone();
+             move |asked| {
+diff --git a/apps/zgx/src/plugins/preview.rs b/apps/zgx/src/plugins/preview.rs
+index 6b8989f..ea06329 100644
+--- a/apps/zgx/src/plugins/preview.rs
++++ b/apps/zgx/src/plugins/preview.rs
+@@ -63,6 +63,8 @@ pub const BLOCKED: &[&str] = &[
+     "sessions.rewind",
+     "sessions.transfer",
+     "sessions.usage",
++    "sessions.instructions",
++    "sessions.instruction_folder",
+     "sessions.remove_device",
+     "projects.clone",
+     "projects.delete",
+diff --git a/apps/zgx/ui/screens/settings/init.luau b/apps/zgx/ui/screens/settings/init.luau
+index 18b0c51..f87a906 100644
+--- a/apps/zgx/ui/screens/settings/init.luau
++++ b/apps/zgx/ui/screens/settings/init.luau
+@@ -50,6 +50,7 @@ end
+ add(general, "settings-minimalistic", "Personal")
+ add(appearance, "tuning", "Personal")
+ add(activity_page, "inbox", "Personal")
++add(require("@app/screens/settings/instructions"), "pen", "Personal")
+ add(require("@app/screens/settings/usage"), "fast-tier", "Personal")
+ add(require("@app/screens/settings/import"), "download", "Personal")
+ add(require("@app/screens/settings/trash"), "trash-bin-minimalistic", "Personal")
+diff --git a/crates/engine/src/agent_accounts.rs b/crates/engine/src/agent_accounts.rs
+index a146001..1fa71bf 100644
+--- a/crates/engine/src/agent_accounts.rs
++++ b/crates/engine/src/agent_accounts.rs
+@@ -7847,7 +7847,7 @@ fn remove_if_exists(file: &Path) -> Result<(), EngineError> {
+     }
+ }
+
+-fn write_file_atomic(file: &Path, bytes: &[u8], secret: bool) -> Result<(), EngineError> {
++pub(crate) fn write_file_atomic(file: &Path, bytes: &[u8], secret: bool) -> Result<(), EngineError> {
+     stage_file_atomic(file, bytes, secret)?
+         .persist(file)
+         .map_err(|e| EngineError::from(e.error))?;
+diff --git a/crates/engine/src/lib.rs b/crates/engine/src/lib.rs
+index 252c423..546c4de 100644
+--- a/crates/engine/src/lib.rs
++++ b/crates/engine/src/lib.rs
+@@ -35,6 +35,7 @@ pub mod change_requests;
+ mod chat2_checkpoint;
+ mod moon_rewind;
+ mod moon_usage;
++mod moon_instructions;
+ pub mod chat2_host;
+ mod chat_persistence;
+ mod cloud_accounts;
+diff --git a/crates/engine/src/rpc.rs b/crates/engine/src/rpc.rs
+index 2d74eb4..79d87db 100644
+--- a/crates/engine/src/rpc.rs
++++ b/crates/engine/src/rpc.rs
+@@ -3917,6 +3917,38 @@ impl RpcService for EngineRpc {
+                     .map_err(|e| RpcError::Failed(e.to_string()))?;
+                 RpcReply::value(&serde_json::json!({ "outcome": outcome }))
+             }
++            "MoonInstructions" => {
++                if !zeron_rpc::caller().is_local() || crate::runner::is_cloud_platform() {
++                    return Err(RpcError::Failed("Manage instructions on the local computer.".into()));
++                }
++                let root = self.repos.data_dir().to_owned();
++                let registry = self.registry.clone();
++                let device = self.workspace.device_id();
++                let mut folders = std::collections::BTreeSet::new();
++                for space in self.workspace.watch_spaces().borrow().iter() {
++                    if space.device_id == device {
++                        folders.insert(space.path.clone());
++                    }
++                }
++                for chat in self.workspace.watch_chats().borrow().iter() {
++                    if chat.device_id == device && !chat.archived && let Some(path) = &chat.cwd {
++                        folders.insert(path.clone());
++                    }
++                }
++                folders.retain(|p| std::path::Path::new(p).is_absolute()
++                    && !std::path::Path::new(p).starts_with(root.join("scratch")));
++                let report = tokio::task::spawn_blocking(move || {
++                    let mut data = crate::moon_instructions::edit(&root, &params)?;
++                    let providers = registry.descriptors_for(true).into_iter()
++                        .filter(|d| d.id != zeron_proto::HarnessId::Mock)
++                        .map(|d| serde_json::json!({"id":d.id,"name":d.name})).collect::<Vec<_>>();
++                    data["agents"] = serde_json::json!(providers);
++                    data["folders"] = serde_json::json!(folders);
++                    Ok::<_, &'static str>(data)
++                }).await.map_err(|_| RpcError::Failed("Could not open AI instructions.".into()))?
++                    .map_err(|e| RpcError::Failed(e.into()))?;
++                RpcReply::value(&report)
++            }
+             "MoonUsage" => {
+                 if !zeron_rpc::caller().is_local() {
+                     return Err(RpcError::Failed("Token usage is local to this device.".into()));
+diff --git a/crates/engine/src/sessions.rs b/crates/engine/src/sessions.rs
+index 522f8c3..12f6290 100644
+--- a/crates/engine/src/sessions.rs
++++ b/crates/engine/src/sessions.rs
+@@ -108,6 +108,9 @@ impl RuntimeConfig {
+     }
+
+     fn route(&self, harness_id: HarnessId, request: &RunRequest) -> Option<bool> {
++        if self.request.system_instructions != request.system_instructions {
++            return None;
++        }
+         if self.can_route(harness_id, request) {
+             Some(false)
+         } else if self.harness_id == harness_id
+@@ -1443,7 +1446,11 @@ impl SessionsEngine {
+         }
+         request.mcp = None;
+         request.extra_mcp.clear();
+-        request.system_instructions = None;
++        // Only use preferences from this engine's own profile. The runtime
++        // compares this snapshot before steering an existing provider process.
++        request.system_instructions = scratch_root.parent().and_then(|root| {
++            crate::moon_instructions::resolve(root, harness_id.as_str(), &request.cwd)
++        });
+         request.disable_native_subagents = false;
+         request.code_mode = false;
+         request.zeron_mcp_only = false;
+@@ -6161,13 +6168,13 @@ async fn drive_run(
+     let expected_access = request.effective_access();
+     let expected_tools_mode = inner.zeron_tools_mode_for_access(harness_id, expected_access);
+     let expected_extra_mcp_key = inner.expected_extra_mcp_key(harness_id, &request);
+-    let expected_instructions = inner.zeron_system_instructions(
++    let expected_instructions = crate::moon_instructions::combine(inner.zeron_system_instructions(
+         &chat_id,
+         expected_tools_mode,
+         expected_access,
+         side_chats_only,
+         harness.wakes_on_background(),
+-    );
++    ), request.system_instructions.as_deref());
+     if let Some(reason) = warm.as_ref().and_then(|taken| {
+         if taken.parked.side_chats_only != side_chats_only {
+             Some("native subagents switched")
+@@ -6227,7 +6234,9 @@ async fn drive_run(
+         _mcp_grant = setup.grant;
+         verified_run_file = setup.run_file;
+         let include_managed_external_mcp = setup.include_managed_external_mcp;
+-        request.system_instructions = setup.system_instructions;
++        request.system_instructions = crate::moon_instructions::combine(
++            setup.system_instructions, request.system_instructions.as_deref(),
++        );
+         request.disable_native_subagents = setup.disable_native_subagents;
+         if let Some(handle) = lock(&inner.runs)
+             .get_mut(&chat_id)
+diff --git a/crates/engine/src/warm_start.rs b/crates/engine/src/warm_start.rs
+index aa58fcc..3256fe6 100644
+--- a/crates/engine/src/warm_start.rs
++++ b/crates/engine/src/warm_start.rs
+@@ -262,7 +262,12 @@ impl SessionsEngine {
+             let grant = setup.grant;
+             let run_file = setup.run_file;
+             let include_managed_external_mcp = setup.include_managed_external_mcp;
+-            let system_instructions = setup.system_instructions;
++            let prefs = scratch_root.parent().and_then(|root| {
++                crate::moon_instructions::resolve(root, harness_id.as_str(), &request.cwd)
++            });
++            let system_instructions = crate::moon_instructions::combine(
++                setup.system_instructions, prefs.as_deref(),
++            );
+             let disable_native_subagents = setup.disable_native_subagents;
+             request.mcp = mcp.clone();
+             request.system_instructions = system_instructions.clone();
+diff --git a/crates/harness/src/acp/mod.rs b/crates/harness/src/acp/mod.rs
+index e85dfec..0cb05a7 100644
+--- a/crates/harness/src/acp/mod.rs
++++ b/crates/harness/src/acp/mod.rs
+@@ -4391,6 +4391,12 @@ fn with_antigravity_system_prompt(
+     system_instructions: Option<&str>,
+     mut params: Value,
+ ) -> Value {
++    if harness.as_str() == "acp.own.local-model" {
++        if let Some(text) = system_instructions {
++            params["_meta"]["moonInstructions"] = Value::String(text.to_owned());
++        }
++        return params;
++    }
+     if !antigravity_supports_system_prompt_append(init, harness) {
+         return params;
+     }
+@@ -6287,7 +6293,8 @@ async fn run_session(session: Session) {
+         let init_commands = scan_available_commands(&init);
+         let inline_images =
+             init["agentCapabilities"]["promptCapabilities"]["image"].as_bool() == Some(true);
+-        let native_system_prompt = antigravity_supports_system_prompt_append(&init, harness);
++        let native_system_prompt = harness.as_str() == "acp.own.local-model"
++            || antigravity_supports_system_prompt_append(&init, harness);
+
+         let mut authenticated = false;
+         let (session_id, session_response, recovered_prompt) = loop {
+@@ -8836,6 +8843,21 @@ mod tests {
+         }
+     }
+
++    #[test]
++    fn moon_local_instructions_are_native_and_devin_uses_prompt_context() {
++        let local = HarnessId::from_slug("acp.own.local-model").unwrap();
++        let params = json!({"cwd":".","_meta":{"access":"ask"}});
++        let with = with_antigravity_system_prompt(&json!({}),local,Some("project rule"),params.clone());
++        assert_eq!(with["_meta"]["moonInstructions"], "project rule");
++        assert_eq!(with["_meta"]["access"], "ask");
++        assert_eq!(with_antigravity_system_prompt(&json!({}),HarnessId::Devin,Some("rule"),params.clone()),params);
++        let mut p = crate::PromptInstructions::new(HarnessId::Devin,Some("rule"),None,false);
++        let (first, sent) = p.prepare("test",false);
++        assert!(sent && first.contains("rule") && first.ends_with("test"));
++        p.acknowledge_sent(sent);
++        assert_eq!(p.prepare("next",false).0,"next");
++    }
++
+     #[test]
+     fn antigravity_1_5_24_auto_mode_and_native_system_prompt_helpers() {
+         let session = json!({

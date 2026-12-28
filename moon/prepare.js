@@ -31,11 +31,13 @@ fs.rmSync(plugin, { recursive: true, force: true });
 fs.rmSync(switching, { recursive: true, force: true });
 run('apply', '--whitespace=nowarn', path.join(__dirname, 'moon.patch'));
 if (only !== '--patch-only') {
-  for (const patch of ['claude.patch', 'runtime.patch', 'fallback.patch']) {
+  for (const patch of ['claude.patch', 'runtime.patch', 'fallback.patch', 'instructions.patch']) {
     run('apply', '--whitespace=error', path.join(__dirname, patch));
   }
   fs.copyFileSync(path.join(__dirname, 'claude_check.rs'), path.join(src, 'crates/engine/src/agent_accounts/claude_check.rs'));
+  fs.copyFileSync(path.join(__dirname, 'instructions.rs'), path.join(src, 'crates/engine/src/moon_instructions.rs'));
 }
+fs.copyFileSync(path.join(__dirname, 'instructions.luau'), path.join(src, 'apps/zgx/ui/screens/settings/instructions.luau'));
 fs.copyFileSync(path.join(__dirname, 'moon_rewind.rs'), path.join(src, 'crates/engine/src/moon_rewind.rs'));
 fs.copyFileSync(path.join(__dirname, 'moon_transfer.rs'), path.join(src, 'apps/zgx/src/moon_transfer.rs'));
 fs.copyFileSync(path.join(__dirname, 'moon_update.rs'), path.join(src, 'apps/zgx/src/moon_update.rs'));

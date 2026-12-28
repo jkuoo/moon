@@ -32,7 +32,7 @@ fn today() -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-pub fn system_prompt(cwd: &str, images: bool) -> String {
+pub fn system_prompt(cwd: &str, images: bool, instructions: &str) -> String {
     let mut prompt = format!(
         "You are a coding and computer-task agent running on the user's own Windows 11 PC, powered by a local model. \
 You work through tools. The user sees your messages and a record of each tool call in a desktop app.
@@ -72,7 +72,19 @@ Your tools cannot show you a picture: for one that is only on disk, ask the user
             prompt.push_str(&clip_middle(text.trim(), 6000));
         }
     }
+    if !instructions.trim().is_empty() {
+        prompt.push_str("\n\n");
+        prompt.push_str(instructions.trim());
+    }
     prompt
+}
+
+#[test]
+fn moon_instructions_extend_the_local_system_prompt() {
+    let base = system_prompt(".", false, "");
+    let custom = system_prompt(".", false, "  Check accessibility.  ");
+    assert_eq!(custom, format!("{base}\n\nCheck accessibility."));
+    assert!(custom.contains("If an action is declined"));
 }
 
 /// Turns the client's prompt blocks into one chat message, and also returns its plain text.

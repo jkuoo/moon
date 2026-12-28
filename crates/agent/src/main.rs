@@ -245,6 +245,10 @@ fn folder(params: &Value) -> Option<String> {
     params.get("cwd").and_then(Value::as_str).filter(|c| !c.trim().is_empty()).map(str::to_owned)
 }
 
+fn moon_instructions(params: &Value) -> String {
+    params.pointer("/_meta/moonInstructions").and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
 async fn new_session(app: &Arc<App>, params: &Value) -> Result<Value, RpcError> {
     // A broken settings file must not make the agent look missing to the app;
     // the error is reported when the user sends a message instead.
@@ -259,6 +263,7 @@ async fn new_session(app: &Arc<App>, params: &Value) -> Result<Value, RpcError> 
     });
     let state = State {
         id: uuid::Uuid::new_v4().to_string(),
+        instructions: moon_instructions(params),
         cwd,
         model: if cfg.provider.model.trim().is_empty() {
             models.iter().find(|id| !id.trim().is_empty()).cloned().unwrap_or_default()
@@ -297,6 +302,7 @@ async fn load_session(app: &Arc<App>, params: &Value) -> Result<Value, RpcError>
         }
     };
     let mut state = session.state.lock().await;
+    state.instructions = moon_instructions(params);
     if let Some(cwd) = folder(params) {
         state.cwd = cwd;
     }

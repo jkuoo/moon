@@ -110,8 +110,8 @@ fn begin_tally<'a>(session: &'a Session, st: &State, cfg: &Config, context_used:
 
 /// The characters every request carries besides the conversation: the system prompt
 /// and the descriptions of the tools.
-fn overhead_chars(cwd: &str, cfg: &Config) -> usize {
-    let system = context::system_prompt(cwd, crate::accepts_images(cfg));
+fn overhead_chars(st: &State, cfg: &Config) -> usize {
+    let system = context::system_prompt(&st.cwd, crate::accepts_images(cfg), &st.instructions);
     system.chars().count() + tools::definitions().to_string().chars().count()
 }
 
@@ -238,7 +238,7 @@ async fn run(
     // and for a new chat leaves the tally at nothing until then. Until it does, the
     // tally shows the estimate that the summarising check goes by, which includes the
     // message that has just arrived, unless the model's last count is the larger one.
-    let size_now = turn.st.used_tokens.max(turn.estimate(overhead_chars(&turn.st.cwd, &turn.cfg)));
+    let size_now = turn.st.used_tokens.max(turn.estimate(overhead_chars(&turn.st, &turn.cfg)));
     let _working = begin_tally(session, &turn.st, &turn.cfg, size_now);
 
     let outcome = if compacting {
@@ -348,7 +348,7 @@ impl Turn<'_> {
                 return Ok("max_turn_requests");
             }
             self.refresh().await;
-            let system = context::system_prompt(&self.st.cwd, crate::accepts_images(&self.cfg));
+            let system = context::system_prompt(&self.st.cwd, crate::accepts_images(&self.cfg), &self.st.instructions);
             let overhead = system.chars().count() + tool_chars;
             self.compact(overhead, Compact::IfNeeded).await?;
             let completion = match self.ask(&system, &tool_defs, overhead).await {
@@ -708,7 +708,7 @@ impl Turn<'_> {
     async fn compact_command(&mut self) -> Result<&'static str, LlmError> {
         self.ensure_server().await?;
         // Counted in, so the size noted after the summary is that of the next request.
-        let overhead = overhead_chars(&self.st.cwd, &self.cfg);
+        let overhead = overhead_chars(&self.st, &self.cfg);
         let done = self.compact(overhead, Compact::Everything).await?;
         let note = if done {
             "The earlier conversation has been summarised."

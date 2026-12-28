@@ -35,10 +35,13 @@ local function tick()
     deferred={}
 end
 local function identity(value) return value end
+local instructionWidgets = {}
 local function require(path)
     if path=="@app/screens/chat/store" or path=="@app/screens/chat/carried" or path=="@ds/composer_atoms" then return {} end
     if path=="@ds/toast" then return {show=function(t)lastToast=t return 1 end, dismiss=function()end} end
-    if path=="@ds" then return {context_usage={grouped=tostring},toast={show=function(t) lastToast=t return 1 end,dismiss=function()end}} end
+    if path=="@ds" then return {context_usage={grouped=tostring},toast={show=function(t) lastToast=t return 1 end,dismiss=function()end},
+        Settings=instructionWidgets, Select=function(p) return instructionWidgets.capture(p) end,
+        TextArea=function(p) return instructionWidgets.capture(p) end, Button=function(p) return instructionWidgets.capture(p) end} end
     if path=="@ds/transcript" or path=="@app/screens/chat/shared"
         or path=="@app/screens/settings/prefs" or path=="@app/screens/shell/route" then return {} end
     if path=="@app/screens/settings/search" then return {index=function() end} end
@@ -49,6 +52,59 @@ local function require(path)
     error(path)
 end
 -- MODULES
+do
+    local ds, fields, old = instructionWidgets, {}, table.clone(ui)
+    ds.capture=function(p) fields[p.name or p[1]]=p return p end
+    ds.Page, ds.Section = identity, identity
+    ui.use_state=function(v) return state(nil,v) end
+    ui.column,ui.row,ui.text=identity,identity,identity
+    ui.show=function(_,n) return n end
+    ui.on_mount=function(f) f() end
+    local saved={global="all",providers={codex="custom"},projects={["/older"]="old"},agents={{id="codex",name="Codex"}},folders={"/new"}}
+    local writes={}
+    ui.call=function(method,p)
+        return {after=function(_,done)
+            if method=="sessions.instruction_folder" then done("/chosen") return end
+            assert(method=="sessions.instructions")
+            if p.op=="save" then
+                table.insert(writes,p)
+                saved[p.scope.."s"][p.key]=p.text
+            end
+            done(saved)
+        end}
+    end
+    Instructions.view()
+    local function choose(field,key)
+        local p=fields[field]
+        assert(not p.disabled())
+        p.value:set(key)
+        p.on_change(key)
+    end
+    local body=fields.Instructions.value
+    assert(body:peek()=="all")
+    choose("Instruction scope","provider")
+    assert(body:peek()=="custom")
+    body:set(string.rep("a",3999) .. "🌙")
+    assert(fields["Save instructions"].disabled())
+    body:set(string.rep("a",3998) .. "🌙")
+    assert(not fields["Save instructions"].disabled())
+    body:set("edited")
+    assert(fields["Instruction scope"].disabled())
+    fields.Revert.on_click()
+    assert(body:peek()=="custom")
+    choose("Instruction scope","project")
+    choose("Project folder","/older")
+    assert(body:peek()=="old")
+    fields["Browse for folder…"].on_click()
+    assert(body:peek()=="")
+    body:set("new rule")
+    fields["Save instructions"].on_click()
+    assert(#writes==1 and writes[1].scope=="project" and writes[1].key=="/chosen")
+    assert(saved.projects["/chosen"]=="new rule" and saved.providers.codex=="custom")
+    table.clear(ui)
+    for k,v in old do ui[k]=v end
+    print("Passed AI instruction selection, unsaved edits, revert, saved folders and scoped writes")
+end
 do
     local M = {}
     local ui = { canvas = identity }

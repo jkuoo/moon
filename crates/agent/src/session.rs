@@ -16,6 +16,9 @@ pub const MODE_FULL: &str = "full-access";
 pub struct State {
     pub id: String,
     pub cwd: String,
+    /// Supplied by Moon on new/load. Never persist preferences in a chat.
+    #[serde(skip)]
+    pub instructions: String,
     pub model: String,
     pub effort: String,
     pub mode: String,
@@ -217,6 +220,7 @@ mod tests {
             tokens_per_char: 0.0,
             touched: false,
             first_request: String::new(),
+            instructions: String::new(),
         };
         let levels = ["minimal".to_owned(), "high".to_owned()];
         let options = config_options(&state, &["other".to_owned()], &levels);
@@ -243,6 +247,7 @@ mod tests {
             tokens_per_char: 0.0,
             touched: false,
             first_request: String::new(),
+            instructions: String::new(),
         };
         let options = config_options(&state, &[], &[]);
         let ids: Vec<&str> = options.as_array().unwrap().iter().map(|o| o["id"].as_str().unwrap()).collect();
