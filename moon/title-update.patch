@@ -1,0 +1,18 @@
+--- a/apps/zgx/ui/screens/shell/title_bar.luau
++++ b/apps/zgx/ui/screens/shell/title_bar.luau
+@@ -62,7 +62,6 @@
+ 		id = "titlebar-actions",
+ 		items = "center",
+ 		gap = "$zeron.island.gap",
+-		updates.button(size),
+ 		ui.show(
+ 			function(): boolean
+ 				local l = lanes()
+@@ -123,6 +122,7 @@
+ 				),
+ 			}
+ 		),
++		updates.button(size),
+ 		ui.show(
+ 			function(): boolean
+ 				local name = if props.panel_on_home == true then route.chat:get().name else route.current:get().name

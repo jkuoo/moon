@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use rh_core::{
     config::Config,
-    gguf,
+    gguf, image,
     profiles::{self, LLAMA, Library, Profile, STRATA},
     server, setup, strata,
 };
@@ -154,9 +154,21 @@ fn catalog(cfg: &Config, db: &Library) -> Result<V> {
             );
         }
     }
+    let mut active_engine = cfg.server.engine.as_str();
+    if let Some(state) = image::status() {
+        let active = matches!(state.as_str(), "Loaded" | "Generating" | "Loading");
+        if active {
+            active_engine = image::ENGINE;
+            for row in &mut rows {
+                row["active"] = json!(false);
+            }
+        }
+        rows.push(json!({"id":image::ID,"name":image::NAME,"engine":image::ENGINE,
+            "active":active,"loaded":active && state!="Loading","state":state,"reasoning_levels":[]}));
+    }
     rows.sort_by_key(|p| (p["active"] != true, p["favorite"] != true));
     Ok(
-        json!({"managed":true,"profiles":rows,"active_requests":active_requests(cfg),"active_engine":cfg.server.engine}),
+        json!({"managed":true,"profiles":rows,"active_requests":active_requests(cfg),"active_engine":active_engine}),
     )
 }
 fn active_requests(c: &Config) -> u64 {
@@ -414,7 +426,6 @@ fn snapshot(cfg: &Config, db: &Library, kind: &str) -> Result<V> {
     obj["ok"] = json!(true);
     obj["engine"] = json!(kind);
     obj["engines"] = json!(details);
-    obj["active_engine"] = json!(cfg.server.engine);
     let model_path = Path::new(&c.server.model_path);
     obj["settings"] = json!({"exe":c.server.exe,"model_dir":p.model_dir,"model_path":if model_path.is_file(){&c.server.model_path}else{""},
         "context_window":c.provider.context_window,"max_output_tokens":c.provider.max_output_tokens,
@@ -652,6 +663,9 @@ fn switch(cfg: &Config, db: &mut Library, kind: &str, path: &Path, wait: bool) -
         }
         std::thread::sleep(Duration::from_millis(400))
     };
+    if kind == image::ENGINE {
+        return load_image(cfg, "load");
+    }
     let next = prepare(db, kind, path)?;
     let state = server::status(cfg);
     ensure!(
@@ -659,6 +673,7 @@ fn switch(cfg: &Config, db: &mut Library, kind: &str, path: &Path, wait: bool) -
         "An external server is running. Stop it before switching."
     );
     let previous = db.clone();
+    let had_image = image::release()?;
     let same = cfg.server.engine == kind && next.config.server.model_path == cfg.server.model_path;
     if !same && state.tracked {
         server::stop_for(cfg)?;
@@ -677,6 +692,9 @@ fn switch(cfg: &Config, db: &mut Library, kind: &str, path: &Path, wait: bool) -
             server::stop_for(target).context("Could not stop failed model")?;
         }
         previous.save()?;
+        if had_image {
+            image::control("load").context("Could not restore Qwen Image")?;
+        }
         if state.tracked && !same {
             if let Err(restore) = wait_ready(cfg) {
                 bail!("Switch failed: {err:#}. Previous model could not restart: {restore:#}")
@@ -688,6 +706,42 @@ fn switch(cfg: &Config, db: &mut Library, kind: &str, path: &Path, wait: bool) -
         json!({"ok":true,"model":target.provider.model,"message":format!("{} is ready.",target.provider.model)}),
     )
 }
+fn load_image(cfg: &Config, action: &str) -> Result<V> {
+    let restore = image::prepare(cfg)?;
+    let result = image::control(action);
+    if !matches!(result.as_deref(), Ok("Loaded")) {
+        if restore {
+            image::control("unload")?;
+            wait_ready(cfg).context("Failed to restore previous text model")?;
+        }
+        bail!(
+            "Image model did not become ready: {}",
+            result.unwrap_or_else(|e| e.to_string())
+        );
+    }
+    Ok(json!({"ok":true,"model":image::NAME,"message":"Qwen Image 2.1 loaded."}))
+}
+
+pub fn image_action(cfg: &Config, action: &str) -> Result<V> {
+    // Stop must reach the worker even while an image turn holds the lease.
+    if action == "stop" {
+        image::control("stop")?;
+        return Ok(json!({"ok":true,"message":"Cancellation requested."}));
+    }
+    let _lease = profiles::switching()?;
+    match action {
+        "load" | "restart" => {
+            ensure!(busy_slots(cfg) == 0, "Wait for active inference to finish.");
+            load_image(cfg, action)
+        }
+        "unload" => {
+            image::release()?;
+            Ok(json!({"ok":true,"message":"Qwen Image 2.1 unloaded."}))
+        }
+        _ => bail!("Unknown image operation."),
+    }
+}
+
 pub fn command(args: &[String]) -> Result<()> {
     let cfg = Config::load()?;
     let mut db = Library::load()?;
@@ -699,6 +753,7 @@ pub fn command(args: &[String]) -> Result<()> {
     };
     let wait = args.iter().any(|s| s == "--confirm");
     let value = match args.first().map(String::as_str) {
+        Some("image") => image_action(&cfg, at(1)?)?,
         Some("apply") => apply(&cfg, &mut db, serde_json::from_str(at(1)?)?)?,
         Some("switch") => switch(&cfg, &mut db, at(1)?, Path::new(at(2)?), wait)?,
         Some("catalog") => catalog(&cfg, &db)?,
@@ -713,7 +768,7 @@ pub fn command(args: &[String]) -> Result<()> {
                 &cfg,
                 &mut db,
                 row["engine"].as_str().unwrap(),
-                Path::new(row["path"].as_str().unwrap()),
+                Path::new(row["path"].as_str().unwrap_or_default()),
                 wait,
             )?
         }

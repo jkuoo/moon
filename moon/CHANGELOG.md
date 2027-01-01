@@ -1,5 +1,31 @@
 # Moon releases
 
+## 1.4.0
+
+**Windows x64** · Moon can download this release in the background and install on an idle exit. To install manually, finish active work, close the CLI and run `Moon-1.4.0-setup.exe`. The unsigned installer keeps your existing profile.
+
+### Chat and recovery
+
+- Moon can keep resuming the same unfinished task across Windows restarts. Each boot resets the three-retry crash guard. The 12-hour recovery window still applies. Moon leaves stopped or completed tasks alone and waits for your answer when needed. For a chat already paused by the old limit, send “continue” once.
+- Paste 2,000 bytes or 20 lines into chat to attach the complete text as a removable UTF-8 file. Smaller pastes stay editable. The existing 24 MiB file limit applies.
+- Filter sidebar chats by title, latest message preview, project, path, provider or model. Use the folder button to open a project. In an existing local chat, use Work in to include another folder with the next message or start a new chat there. Existing permissions still apply.
+- New forks appear under their original chat with a small elbow connector. Forking during a reply copies the stable history through the latest prompt. Linked, working agents with Moon messaging tools can exchange updates without waking an idle chat.
+- Short command approvals now put the feedback field beside Deny and Allow. Narrow layouts and longer replies stack the controls.
+
+### Providers and instructions
+
+- Set global, provider and project instructions in Settings → AI Instructions. The closest matching project takes priority.
+- Test a saved Claude API key with a selected model. Tests can incur API charges. Opt in to a Claude Pro fallback for 429 or 5xx errors. A fallback sends the retained conversation and attachments to the selected account and uses its quota.
+- Choose a named backup, Automatic or Stay for each login. Moon waits for active work and rechecks availability before changing the default account.
+
+### Local models and interface
+
+- Choose Qwen Image 2.1 from the chat model picker or manage it in Local model → Models. Moon detects an existing Windows Moon-Image installation, streams progress for plain descriptions and displays the saved PNG in chat. Stop cancels a render. Unload frees the worker.
+- Switching between local image and text models releases idle workers. The picker now finds the bundled controller using the packaged engine version.
+- Click outside the Model panel to dismiss it and activate the clicked control.
+- The CLI keeps recent chats and command lists off the welcome screen. Use `/chats` or `/help` on demand. Progress updates stay on one line while earlier messages remain in scrollback.
+- Installed copies with automatic updates enabled check GitHub roughly every 30 minutes. The green title-bar icon shows download activity and changes to a restart action when verification finishes.
+
 ## 1.3.0
 
 **Windows x64** · Download `Moon-1.3.0-setup.exe` below or use **Settings → About → Check now**. Moon 1.1 and 1.2 can install the update on an idle exit. Close the CLI first. Manual upgrades reuse your Moon profile. The installer is unsigned.

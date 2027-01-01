@@ -34,7 +34,7 @@ const HELP: &str = r#"Moon  ·  Terminal for Moon IDE
   moon computer-use            Serve Windows MCP tools with per-action approval
   moon doctor                  Check the engine and provider logins
   moon update [installer]      Check GitHub or launch a local installer
-  moon --preview [width]       Show the terminal layout with sample chats
+  moon --preview [width]       Preview the animated welcome layout
   moon --help                  Print this guide
 
 In a chat, type a message or use slash commands
@@ -293,11 +293,6 @@ impl Shell {
         }
         if self.id.is_none() {
             let id = chat::create(&mut self.engine, &self.config)?;
-            eprintln!(
-                "Moon  ·  {}  ·  resume {}",
-                settings::label(&self.config),
-                id
-            );
             self.id = Some(id);
         }
         let id = self.id()?.to_owned();
@@ -385,26 +380,15 @@ impl Shell {
         Ok(())
     }
     fn interactive(&mut self) -> Result<()> {
-        if self.id.is_none() {
-            self.listed = chat::chats(&mut self.engine, "")?;
-            self.listed
-                .retain(|c| c["archived"] != true && c["parentChatId"].is_null());
-        }
         let mut intro = self.id.is_none();
         let mut history = Vec::new();
         loop {
             if self.id.is_some() {
                 self.refresh()?
             }
-            let Some(mut s) = terminal::prompt(
-                &self.config,
-                &history,
-                intro.then_some(self.listed.as_slice()),
-            )?
-            else {
+            let Some(mut s) = terminal::prompt(&self.config, &history, intro)? else {
                 break;
             };
-            intro = false;
             while s.ends_with('\\') && !s.ends_with("\\\\") {
                 s.pop();
                 s.push('\n');
@@ -416,6 +400,7 @@ impl Shell {
             if s.trim().is_empty() {
                 continue;
             }
+            intro = false;
             if matches!(s.trim(), "/quit" | "/exit") {
                 break;
             }

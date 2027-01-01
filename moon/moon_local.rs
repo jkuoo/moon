@@ -8,7 +8,8 @@ fn run(args: &[&str]) -> Option<Json> {
         .ok()?
         .parent()?
         .join("beta")
-        .join(env!("CARGO_PKG_VERSION"))
+        // The window crate is 0.0.0. Packages are keyed by the engine release.
+        .join(crate::about::APP_VERSION)
         .join("tools")
         .join("llamactl.exe");
     let out = Command::new(path)

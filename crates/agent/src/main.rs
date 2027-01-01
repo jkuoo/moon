@@ -256,7 +256,14 @@ async fn new_session(app: &Arc<App>, params: &Value) -> Result<Value, RpcError> 
         eprintln!("harness-agent: using default settings: {e:#}");
         Config::default()
     });
-    let models = llm::list_models(&app.http, &cfg.provider).await;
+    let mut models = llm::list_models(&app.http, &cfg.provider).await;
+    let image_loaded = if cfg.provider.is_local() && rh_core::image::home().is_some() {
+        if !models.iter().any(|m| rh_core::image::selected(m)) {
+            models.push(rh_core::image::NAME.to_owned());
+        }
+        matches!(tokio::task::spawn_blocking(rh_core::image::status).await,
+            Ok(Some(s)) if matches!(s.as_str(), "Loaded" | "Generating"))
+    } else { false };
     *app.models.lock().unwrap() = models.clone();
     let cwd = folder(params).unwrap_or_else(|| {
         std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_else(|_| ".".into())
@@ -265,7 +272,9 @@ async fn new_session(app: &Arc<App>, params: &Value) -> Result<Value, RpcError> 
         id: uuid::Uuid::new_v4().to_string(),
         instructions: moon_instructions(params),
         cwd,
-        model: if cfg.provider.model.trim().is_empty() {
+        model: if image_loaded {
+            rh_core::image::NAME.to_owned()
+        } else if cfg.provider.model.trim().is_empty() {
             models.iter().find(|id| !id.trim().is_empty()).cloned().unwrap_or_default()
         } else {
             cfg.provider.model.clone()
@@ -282,7 +291,10 @@ async fn new_session(app: &Arc<App>, params: &Value) -> Result<Value, RpcError> 
         "sessionId": state.id,
         "configOptions": session::config_options(&state, &models, &cfg.provider.reasoning_levels),
     });
-    app.sessions.lock().unwrap().insert(state.id.clone(), Arc::new(Session::new(state)));
+    let id = state.id.clone();
+    let session = Arc::new(Session::new(state));
+    *session.image_context.lock().unwrap() = turn::image::context(params);
+    app.sessions.lock().unwrap().insert(id, session);
     Ok(result)
 }
 
@@ -302,6 +314,7 @@ async fn load_session(app: &Arc<App>, params: &Value) -> Result<Value, RpcError>
         }
     };
     let mut state = session.state.lock().await;
+    *session.image_context.lock().unwrap() = turn::image::context(params);
     state.instructions = moon_instructions(params);
     if let Some(cwd) = folder(params) {
         state.cwd = cwd;

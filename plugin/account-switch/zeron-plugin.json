@@ -1,8 +1,8 @@
 {
   "id": "account-switch",
   "name": "Account switching",
-  "version": "1.0.0",
-  "description": "Switch to the next saved login for the same provider when its usage limit is reached.",
+  "version": "1.1.0",
+  "description": "Choose a backup for each login or let Moon prefer the account with the most remaining quota.",
   "entry": "init.luau",
   "permissions": [
     "usage.read",
@@ -10,7 +10,7 @@
     "accounts.switch",
     "sessions.read"
   ],
-  "settings_description": "When a limit is reached, switch the active login after running chats finish. This changes the provider’s default on this device. Retry interrupted requests yourself.",
+  "settings_description": "Choose the next login for each account. Moon checks availability again when chats finish. Retry interrupted messages yourself.",
   "settings": [
     {
       "id": "claude-code",
@@ -74,6 +74,69 @@
       "label": "Muse Code",
       "section": "Switch at the usage limit",
       "default": false
+    },
+    {
+      "id": "next-claude-code",
+      "kind": "text",
+      "label": "Claude Code next account",
+      "section": "Next accounts",
+      "default": ""
+    },
+    {
+      "id": "next-codex",
+      "kind": "text",
+      "label": "Codex next account",
+      "section": "Next accounts",
+      "default": ""
+    },
+    {
+      "id": "next-cursor",
+      "kind": "text",
+      "label": "Cursor next account",
+      "section": "Next accounts",
+      "default": ""
+    },
+    {
+      "id": "next-devin",
+      "kind": "text",
+      "label": "Devin next account",
+      "section": "Next accounts",
+      "default": ""
+    },
+    {
+      "id": "next-antigravity",
+      "kind": "text",
+      "label": "Antigravity next account",
+      "section": "Next accounts",
+      "default": ""
+    },
+    {
+      "id": "next-grok",
+      "kind": "text",
+      "label": "Grok next account",
+      "section": "Next accounts",
+      "default": ""
+    },
+    {
+      "id": "next-opencode",
+      "kind": "text",
+      "label": "OpenCode next account",
+      "section": "Next accounts",
+      "default": ""
+    },
+    {
+      "id": "next-pi",
+      "kind": "text",
+      "label": "Pi next account",
+      "section": "Next accounts",
+      "default": ""
+    },
+    {
+      "id": "next-muse",
+      "kind": "text",
+      "label": "Muse Code next account",
+      "section": "Next accounts",
+      "default": ""
     }
   ]
 }

@@ -22,7 +22,7 @@ const VERSION: &str = env!("MOON_VERSION");
 const API: &str = "https://api.github.com/repos/jkuoo/moon/releases/latest";
 const DOWNLOAD: &str = "https://github.com/jkuoo/moon/releases/download";
 const MAX_INSTALLER: u64 = 300 * 1024 * 1024;
-const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const INTERVAL: Duration = Duration::from_secs(30 * 60);
 const NETWORK: &str = "Couldn’t reach GitHub. Check your connection and try again.";
 const UNPUBLISHED: &str = "No public stable release was found on GitHub.";
 const LIMITED: &str = "GitHub has limited update checks. Try again later.";
@@ -508,6 +508,9 @@ impl Updater {
                 "Moon {version} is available. Download to install on your next idle exit."
             ));
         }
+        // Surface the release during download and retain a retry action
+        // if verification or transfer fails. Restart still requires Pending.
+        self.available.set(true);
         self.publish(format!("Downloading and verifying Moon {version}…"));
         let flag = cancel.clone();
         let asset = release.clone();
@@ -516,6 +519,7 @@ impl Updater {
         if cancel.load(Ordering::Relaxed) {
             return Err(STOPPED);
         }
+        self.available.set(false);
         self.pending.replace(Some(Pending {
             path,
             release,

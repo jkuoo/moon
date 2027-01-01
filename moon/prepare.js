@@ -31,9 +31,18 @@ fs.rmSync(plugin, { recursive: true, force: true });
 fs.rmSync(switching, { recursive: true, force: true });
 run('apply', '--whitespace=nowarn', path.join(__dirname, 'moon.patch'));
 if (only !== '--patch-only') {
-  for (const patch of ['claude.patch', 'runtime.patch', 'fallback.patch', 'instructions.patch']) {
+  for (const patch of ['claude.patch', 'runtime.patch', 'fallback.patch', 'instructions.patch', 'rotation.patch', 'image.patch', 'title-update.patch']) {
     run('apply', '--whitespace=error', path.join(__dirname, patch));
   }
+  // The SDK is also vendored by the sample and built-in plugins.
+  const zgx = path.join(src, 'apps/zgx');
+  for (const dir of ['plugins-builtin', 'plugins-dev']) {
+    for (const entry of fs.readdirSync(path.join(zgx, dir))) {
+      const copy = path.join(zgx, dir, entry, 'zeron.luau');
+      if (fs.existsSync(copy)) fs.copyFileSync(path.join(zgx, 'plugins-sdk/zeron.luau'), copy);
+    }
+  }
+  fs.copyFileSync(path.join(__dirname, 'account_switch.luau'), path.join(zgx, 'ui/screens/plugins/account_switch.luau'));
   fs.copyFileSync(path.join(__dirname, 'claude_check.rs'), path.join(src, 'crates/engine/src/agent_accounts/claude_check.rs'));
   fs.copyFileSync(path.join(__dirname, 'instructions.rs'), path.join(src, 'crates/engine/src/moon_instructions.rs'));
 }
@@ -55,6 +64,9 @@ if (only !== '--patch-only') {
   fs.cpSync(path.join(__dirname, '../plugin/local-model'), plugin, { recursive: true });
   fs.cpSync(path.join(__dirname, '../plugin/account-switch'), switching, { recursive: true });
   execFileSync(process.execPath, [path.join(__dirname, 'rename.js'), src], { stdio: 'inherit' });
+  // The fork tool descriptions in this patch use the final, branded text.
+  run('apply', '--whitespace=error', path.join(__dirname, 'paste-navigation.patch'));
+  run('apply', '--whitespace=error', path.join(__dirname, 'reboot-recovery.patch'));
 }
 let same = 0;
 for (const { file, bytes, time } of before) {

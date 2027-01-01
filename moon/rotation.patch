@@ -1,0 +1,230 @@
+diff --git a/crates/engine/src/plugins/agents.rs b/crates/engine/src/plugins/agents.rs
+--- a/crates/engine/src/plugins/agents.rs
++++ b/crates/engine/src/plugins/agents.rs
+@@ -576,6 +576,10 @@
+             }
+             "switch_account" => {
+                 need(ACCOUNTS_SWITCH, "switch your agents' accounts")?;
++                if args.get("expected_active").is_some() {
++                    need(ACCOUNTS_READ, "see your agents' accounts")?;
++                    need(USAGE_READ, "see your agents' usage")?;
++                }
+                 self.switch(&by, &args).await
+             }
+             "models" => {
+@@ -704,6 +708,26 @@
+         }
+         if !target.switchable {
+             return Err(Refused::new(reason::FAILED, "Zeron can't switch to that account"));
++        }
++        // Guarded rotations belong to the caller. Don't leave a queued switch
++        // behind if they disable it, select a new backup or switch manually.
++        if let Some(source) = args.get("expected_active").and_then(Json::as_str) {
++            let mut active = snapshot.accounts.iter().filter(|a| {
++                a.harness == harness && a.active && a.provider == target.provider
++            });
++            if active.next().is_none_or(|a| a.id != source) || active.next().is_some() {
++                return Ok(json!({ "status": "stale" }));
++            }
++            if signed_out(&target.usage_error) || target.usage_windows.iter().any(|w| {
++                w.used_fraction >= 1.0 && w.resets_at.is_none_or(|at| at.timestamp_millis() > crate::now_ms())
++            }) {
++                return Ok(json!({ "status": "unavailable" }));
++            }
++            if self.busy(host.as_ref(), harness) {
++                return Ok(json!({ "status": "busy" }));
++            }
++            self.loop_guard(by)?;
++            return self.activate(by, harness, &account).await;
+         }
+         self.loop_guard(by)?;
+         if args.get("when_idle").and_then(Json::as_bool) == Some(true) && self.busy(host.as_ref(), harness) {
+diff --git a/crates/engine/src/plugins/agents_tests.rs b/crates/engine/src/plugins/agents_tests.rs
+--- a/crates/engine/src/plugins/agents_tests.rs
++++ b/crates/engine/src/plugins/agents_tests.rs
+@@ -386,6 +386,37 @@
+     assert_eq!(f.agents.status("p")["actions"][0]["op"], "switch_account");
+     let missing = f.op("p", json!({ "op": "switch_account", "provider": "claude-code", "account": "zz" })).await.unwrap_err();
+     assert_eq!(missing.reason, reason::NOT_FOUND);
++}
++
++#[tokio::test]
++async fn moon_guarded_rotation_rechecks_before_switching_without_queueing() {
++    let f = Fixture::new();
++    let request = json!({"op":"switch_account", "provider":"claude-code", "account":"a2",
++                         "when_idle":true, "expected_active":"a1"});
++    f.grant("p", &[ACCOUNTS_SWITCH]);
++    assert!(f.op("p", request.clone()).await.is_err());
++    f.grant("p", &[ACCOUNTS_SWITCH, ACCOUNTS_READ, USAGE_READ]);
++    for state in [SessionStatus::Working, SessionStatus::AwaitingInput] {
++        *lock(&f.host.sessions) = vec![session("c1", state, None)];
++        assert_eq!(f.op("p", request.clone()).await.unwrap()["status"], "busy");
++        assert!(f.agents.state().pending.is_empty());
++    }
++    lock(&f.host.sessions).clear();
++    let mut stale = request.clone();
++    stale["expected_active"] = json!("removed");
++    assert_eq!(f.op("p", stale).await.unwrap()["status"], "stale");
++    lock(&f.host.snapshot).accounts[1].provider = Some("other".into());
++    assert_eq!(f.op("p", request.clone()).await.unwrap()["status"], "stale");
++    lock(&f.host.snapshot).accounts[1].provider = None;
++    lock(&f.host.snapshot).accounts[1].usage_error = Some("Sign in again".into());
++    assert_eq!(f.op("p", request.clone()).await.unwrap()["status"], "unavailable");
++    lock(&f.host.snapshot).accounts[1].usage_error = None;
++    lock(&f.host.snapshot).accounts[1].usage_windows[0] = window("Session", 1.0, 4_000_000_000);
++    assert_eq!(f.op("p", request.clone()).await.unwrap()["status"], "unavailable");
++    assert_eq!(f.host.activations.load(Ordering::SeqCst), 0);
++    lock(&f.host.snapshot).accounts[1].usage_windows[0] = window("Session", 1.0, 1_000);
++    assert_eq!(f.op("p", request).await.unwrap()["status"], "switched");
++    assert_eq!(f.host.activations.load(Ordering::SeqCst), 1);
+ }
+
+ #[tokio::test]
+diff --git a/apps/zgx/plugins-sdk/zeron.luau b/apps/zgx/plugins-sdk/zeron.luau
+--- a/apps/zgx/plugins-sdk/zeron.luau
++++ b/apps/zgx/plugins-sdk/zeron.luau
+@@ -880,8 +880,8 @@
+ 		return agents("accounts", { provider = o.provider }, o.device)
+ 	end
+
+-	function M.switch_account(s: { provider: string, account: string, when_idle: boolean?, device: string? }): any
+-		return agents("switch_account", { provider = s.provider, account = s.account, when_idle = s.when_idle }, s.device)
++	function M.switch_account(s: { provider: string, account: string, when_idle: boolean?, expected_active: string?, device: string? }): any
++		return agents("switch_account", { provider = s.provider, account = s.account, when_idle = s.when_idle, expected_active = s.expected_active }, s.device)
+ 	end
+
+ 	function M.pin_account(s: { provider: string, chat: string, account: string?, device: string? }): any
+diff --git a/apps/zgx/ui/screens/plugins/settings.luau b/apps/zgx/ui/screens/plugins/settings.luau
+--- a/apps/zgx/ui/screens/plugins/settings.luau
++++ b/apps/zgx/ui/screens/plugins/settings.luau
+@@ -440,6 +440,9 @@
+ end)
+
+ local function view(plugin: string): Node
++	if plugin == "account-switch" then
++		return require("@app/screens/plugins/account_switch").view(M)
++	end
+ 	local function name(): string
+ 		local e = M.of(plugin)
+ 		return if e then e.name else plugin
+diff --git a/apps/zgx/src/plugins/examples_tests.rs b/apps/zgx/src/plugins/examples_tests.rs
+--- a/apps/zgx/src/plugins/examples_tests.rs
++++ b/apps/zgx/src/plugins/examples_tests.rs
+@@ -3423,6 +3423,12 @@
+         let host = super::lend_design_system(ScriptHost::new(runtime, path.clone()), &path);
+         host.shared("zgx.window.size", zgx_script::window_size_value(1200., 800.));
+         offline(&host);
++        host.action("moon.locals", |_| {});
++        host.action("agents.watch_device", |_| {});
++        let setting_calls = heard.clone();
++        host.action("plugins.setting_set", move |v: zgx_script::Value| {
++            setting_calls.borrow_mut().push(("save".into(), v.to_json()))
++        });
+         host.action("zeron.open", |_| {});
+         host.action("close", |_| {});
+         expose_surface(&host);
+@@ -3489,6 +3495,92 @@
+ }
+
+ #[test]
++fn moon_account_routes_from_the_settings_page_to_the_guarded_switch() {
++    let id = "account-switch";
++    let permissions = [
++        "accounts.read",
++        "usage.read",
++        "sessions.read",
++        "accounts.switch",
++    ];
++    let (_dir, item) = own_plugin(
++        id,
++        &permissions,
++        include_str!("../../plugins-builtin/account-switch/init.luau"),
++    );
++    let answers = json!({
++        "usage":[{"provider":"claude-code","active":true,"account":"main","windows":[{"remaining":0}]}],
++        "accounts":[{"account":"main","active":true},{"account":"other","switchable":true},{"account":"chosen","switchable":true}],
++        "switch_account":{"status":"switched"}
++    });
++    let (mut app, heard) = shell_with_agents(vec![item], answers);
++    assert_eq!(app.error(), None);
++    let values = json!({"claude-code":true,"next-claude-code":"{\"main\":\"chosen\"}"});
++    let own = app
++        .host
++        .shared("plugin.account-switch.settings", zgx_script::Value::Nil);
++    own.set(json_value(
++        &json!({"claude-code":false,"next-claude-code":""}),
++    ));
++    app.frames(5);
++    own.set(json_value(&values));
++    app.frames(30);
++    let asked: Vec<serde_json::Value> = said(&heard, "agents")
++        .iter()
++        .map(|v| serde_json::from_str(v).unwrap())
++        .collect();
++    let calls: Vec<_> = asked
++        .iter()
++        .filter(|a| a["op"] == "switch_account")
++        .collect();
++    assert_eq!(
++        calls.len(),
++        1,
++        "{:?} {:?}",
++        app.error(),
++        said(&heard, "plugin.account-switch.problem")
++    );
++    assert_eq!(calls[0]["args"]["account"], "chosen");
++    assert_eq!(calls[0]["args"]["expected_active"], "main");
++
++    let settings = json!([{"plugin":id,"name":"Account switching","settings":[
++        {"id":"claude-code","kind":"switch","label":"Claude Code","default":false},
++        {"id":"next-claude-code","kind":"text","label":"Next account","default":""}
++    ],"values":values}]);
++    app.host
++        .shared("plugins.settings", zgx_script::Value::Nil)
++        .set(json_value(&settings));
++    app.host
++        .shared("agents.on_device", zgx_script::Value::Nil)
++        .set(json_value(&json!({"":{"claude-code":[
++            {"id":"main","email":"Primary","active":true,"can_switch":true,"windows":[],"plan":""},
++            {"id":"chosen","email":"Backup","can_switch":true,"windows":[],"plan":""}
++        ]}})));
++    app.ui.scene.borrow_mut().resize(1200., 1080.);
++    app.frames(8);
++    app.host.run_command("shell.settings");
++    app.frames(20);
++    app.click("#settings-nav >> role:tab \"Account switching\"");
++    app.frames(20);
++    assert_eq!(app.error(), None);
++    let tree = app.tree();
++    assert!(
++        tree.contains("Backup") && tree.contains("Primary") && tree.contains("Automatic"),
++        "{tree}"
++    );
++    app.click("#setting-next-claude-code >> role:button \"Next account\" [1]");
++    app.frames(12);
++    app.click("\"Stay on this account\"");
++    app.frames(12);
++    assert_eq!(app.error(), None);
++    let saves = said(&heard, "save");
++    assert!(!saves.is_empty(), "{}", app.tree());
++    let saved: serde_json::Value = serde_json::from_str(saves.last().unwrap()).unwrap();
++    assert_eq!(saved["id"], "next-claude-code", "{saved}");
++    assert_eq!(saved["value"], r#"{"main":"stay"}"#);
++}
++
++#[test]
+ fn account_rotate_says_what_its_service_did() {
+     let (mut app, heard) = shell_with_agents(vec![example("account-rotate")], json!({}));
+     assert_eq!(app.error(), None, "the shell with the example failed");
+diff --git a/apps/zgx/ui/shell_fixture.luau b/apps/zgx/ui/shell_fixture.luau
+--- a/apps/zgx/ui/shell_fixture.luau
++++ b/apps/zgx/ui/shell_fixture.luau
+@@ -170,7 +170,7 @@
+ end
+ local chat_store = store :: any
+ for name, f in chat_store do
+-	if type(f) == "function" and name ~= "new_id" then
++	if type(f) == "function" and name ~= "new_id" and name ~= "local_picker" then
+ 		chat_store[name] = function() end
+ 	end
+ end

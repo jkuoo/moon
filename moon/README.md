@@ -6,22 +6,20 @@
 
 Moon 1.1.0 and later support automatic updates for the installed desktop and its bundled CLI. If you have 1.0.0, run the latest installer once. Your chats and preferences stay in their existing profile.
 
-- **Settings → About → Automatic updates** is on by default. After startup, Moon checks the latest stable release on [jkuoo/moon](https://github.com/jkuoo/moon/releases) about every six hours. The check sends no chats, account information or project paths.
+- **Settings → About → Automatic updates** is on by default. After startup, Moon checks the latest stable release on [jkuoo/moon](https://github.com/jkuoo/moon/releases) about every 30 minutes. The check sends no chats, account information or project paths.
 - Moon downloads a newer installer in the background and checks its length and SHA-256 against GitHub's release metadata. This trusts the repository's release publishers and GitHub over HTTPS. The installer has no Authenticode signature.
-- A notification and a download icon in the title bar appear when the update is verified. Choose **Restart to update** from either place or from **Settings → About**. Moon checks that chats are idle and the CLI is closed, then installs and reopens. Dismissing the notification leaves the icon available. If you close Moon normally, the update installs on an idle exit and the app stays closed. Moon confirms the installed version on launch.
+- A green icon beside the right panel button shows update activity. Once the installer is verified, Moon shows a notification and a restart icon. Choose **Restart to update** from either place or from **Settings → About**. Moon checks that chats are idle and the CLI is closed, then installs and reopens. Dismissing the notification leaves the icon available. If you close Moon normally, the update installs on an idle exit and the app stays closed. Moon confirms the installed version on launch.
 - **Check now** works with automatic updates off. Choose **Download** for a one-time install on exit, or **Cancel update** before closing. Turning off automatic updates cancels an automatic download or pending install. Portable builds offer a release check and a GitHub link.
 
 ## Moon in the terminal
 
 Open a terminal in your project and type `moon`. The Windows installer offers to add Moon’s `bin` folder to your user PATH. Reopen the terminal after installation. For a portable build, run `bin\moon.exe` directly or add its directory to PATH.
 
-![Animated terminal, shown with sample chats](art/Moon-CLI-preview.gif)
-
 The moon animates while the welcome screen is idle. The first message or command returns to normal terminal scrollback. Run `moon --preview 72` for a single sample frame without connecting to the engine. Set `MOON_NO_ANIMATION=1` for a still moon, `NO_COLOR=1` to disable colors or `MOON_PLAIN=1` for simple line input.
 
 | Command | What it does |
 | --- | --- |
-| `moon` | Show recent conversations and start composing in the current folder. A new chat is created on the first send. |
+| `moon` | Start composing in the current folder without showing saved chat titles. A new chat is created on the first send. |
 | `moon chats [filter]` | List chats, including archived ones, and filter by project, title or ID. |
 | `moon resume` | Choose an existing chat. Pass a unique ID prefix or exact title to open it directly. |
 | `moon providers`, `moon models [provider]` | Inspect enabled providers, active login status and available model IDs. |
@@ -52,9 +50,11 @@ The IDE and Moon CLI use the same engine profile. On Windows, settings live in `
 
 ## Chat controls
 
-- **Settings → Account switching** has an opt-in switch for each supported provider. When Moon sees an exhausted allowance or a blocked turn it asks the provider to activate another saved login once idle. The login changes for the provider on this device. Moon skips known exhausted, signed-out and unswitchable accounts. Keep requests on the same provider. Check the active account and retry a stopped turn manually to avoid running tools twice.
+- In **Settings → Account switching**, select **Choose backups** before enabling a provider, or edit its rows while switching is on. Each login has its own **Next account**. For example, set Work to Personal, then set Personal to **Stay on this account**. A named backup is the only login Moon will try. If it is unavailable, Moon leaves the active login alone.
+- **Automatic** prefers the login with the most quota left in its tightest active window. Ties follow saved order after the current account. Unknown quota comes last. Moon skips known exhausted, signed-out and unswitchable logins and keeps provider groups separate.
+- A switch changes the provider default on this device. Moon waits for active chats and approvals, then rechecks the login and choice. A pinned chat stays pinned. Retry interrupted messages manually to avoid repeating tool actions. Claude API key fallback in **Providers** is a separate per-request setting.
 - **Settings → General → Start Moon at sign-in** opens the installed desktop app when you sign in to Windows. The switch controls the current Windows account. If Windows also disabled Moon under Settings → Apps → Startup, enable it there.
-- **Restart recovery** runs whenever Moon's engine opens. It automatically continues eligible replies interrupted in the past 12 hours, with up to three consecutive recovery attempts. Fresh provider sessions receive recent text, partial progress and selected tool context. Stopped or finished work stays stopped, and chats that were waiting for your input need a new message. Recovery cannot restore a live terminal process or guarantee that an interrupted command finished. Check the project's state before repeating an action.
+- **Restart recovery** runs whenever Moon's engine opens. It automatically continues eligible replies interrupted in the past 12 hours. Each system reboot resets the recovery count, so the same task can span multiple reboots. If the engine keeps crashing during one boot, Moon pauses after three consecutive recovery attempts. Fresh provider sessions receive recent text, partial progress and selected tool context. Stopped or finished work stays stopped, and chats that were waiting for your input need a new message. Recovery cannot restore a live terminal process or guarantee that an interrupted command finished. Check the project's state before repeating an action.
 - **Activity** keeps working chats in the list by default. Settings → Activity can still move them into a separate Working group.
 - **Settings → General → Add to queue / Send now** controls the main and side chat shortcuts during a reply. A fresh profile queues with Enter and sends now with Ctrl+Enter. The choices also include Alt+Enter and Ctrl+Shift+Enter. The two actions always have different shortcuts. Send now uses the same engine path as promoting a queued message. It can interrupt a turn if the agent cannot steer or if the configuration changes. Shift+Enter inserts a newline. The existing Send with setting still controls idle chats.
 - **Fork chat** in the sidebar menu creates an independent chat through the latest completed reply. The two chats share the checkout.
@@ -104,6 +104,9 @@ Moon is an independent build of [Zeron](https://github.com/zeronsh/zeron) (MIT) 
 - Moon uses GitHub Releases for updates. Zeron's account, cloud, crash reporting and update services stay disabled.
 - Its own links (`moon://`, registered by the installer) and uninstall ID (`E69AD026-3115-4650-BB24-288E3C131839`, the installer's AppId).
 - Fixes to Zeron 0.3.32 itself: the approval box kept the first request's text when a second one followed at once (`ui/ds/composer.luau`), and this computer could be taken for a remote one at startup, so its model list never refreshed (`src/chat.rs`). Drop them when a newer Zeron has its own.
+- **Local model → Models → Qwen Image 2.1** detects a complete Windows Moon-Image installation under the user profile. Manage it with **Load**, **Unload**, **Restart**, and **Stop**. Opening the title-bar Model card and clicking elsewhere dismisses it.
+- Choose **Local model → Qwen Image 2.1** in the chat model picker. Each plain text description starts a local render. Moon shows step progress and embeds the PNG saved in `Pictures/Moon`. Stop cancels the job and keeps the worker available. Unload releases its memory.
+- This integration uses the existing `%USERPROFILE%/Moon-Image/control.py`, `moon_image_mcp.py`, sd-server, weights, VAE and LoRA. Install Python 3.11–3.14 in the default user location. No model downloads or changes to those files occur during Moon installation. A switch releases the previous idle local worker. Let active work finish or stop it first.
 - The first start opens the centered Moon start page. Existing profiles can reopen the last chat. Local model setup stays in the sidebar. The title bar indicator and floating card only appear after a successful local file check, including any selected image projector.
 - `zeron.exe` and the internal names stay, so that a new Zeron release can be taken over with few conflicts.
 
@@ -129,7 +132,7 @@ Choose a signed-in account in the model picker for subscription usage. An API ke
 
 1. Get a copy of Zeron's source at the wanted tag, outside this folder, and put an empty file named `.moon-source` in it.
 2. `cargo build --release` in this workspace.
-3. `node moon/prepare.js <source>` applies `moon.patch`, `claude.patch`, `runtime.patch`, `fallback.patch` and `instructions.patch`, copies Moon's Rust and Luau modules and the two plugins into place, then runs `rename.js`. The Windows build uses `renderer.js` to prepare a private copy of the locked zgx GPU crate for fractional letter positioning. It reads the pinned Cargo checkout and fetches dependencies if missing. The `--patch-only` editing workflow omits the provider patches so regenerating `moon.patch` keeps them separate.
+3. `node moon/prepare.js <source>` applies `moon.patch`, `claude.patch`, `runtime.patch`, `fallback.patch`, `instructions.patch` `rotation.patch`, `image.patch` and `title-update.patch`, copies Moon's Rust and Luau modules and the two plugins into place, then runs `rename.js` and applies `paste-navigation.patch` and `reboot-recovery.patch`. The Windows build uses `renderer.js` to prepare a private copy of the locked zgx GPU crate for fractional letter positioning. It reads the pinned Cargo checkout and fetches dependencies if missing. The `--patch-only` editing workflow omits the provider patches so regenerating `moon.patch` keeps them separate.
 4. `moon/build.sh <source> <output folder>` from Git Bash. The output folder must not exist yet.
 5. `<output folder>\zeron.exe --verify-package` must exit 0.
 
@@ -137,11 +140,13 @@ Repeat steps 3 and 4 after plugin changes. The engine verifies the built-in plug
 
 Run the Moon-specific tests from the fully prepared tree with `cargo test --locked -p zeron-engine -p zeron-doc -p zeron-harness --lib --test side_chats --test provider_switch moon_`. The integration tests load the bundled account switcher and compile the modified Luau views.
 
+From the prepared `apps/zgx` folder, run `cargo test --locked --features beta --target-dir target --bin zeron-zgx -- moon_account_routes` to check the Account switching page. The test uses simulated accounts to verify the saved choice and the guarded switch request.
+
 To change Zeron's code, use a second copy, so that unchanged files in `<source>` keep their time and aren't built again: `git -C <source> worktree add --detach <copy> HEAD`, put `.moon-source` in it, run `prepare.js <copy> --patch-only`, edit there, save with `git -C <copy> diff --binary > moon/moon.patch`, then run `prepare.js <source>`. A build takes about 5 minutes.
 
 ## Making the installer
 
-Run `moon/installer.sh <source> <output folder of the build> <folder for the installer>` from Git Bash. It needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`) and makes `Moon-1.3.0-setup.exe` from `moon.iss`. It installs for one user without administrator rights. Installing and uninstalling end a running Moon. Uninstalling keeps chats (`%LOCALAPPDATA%\Moon`), interface preferences (`%APPDATA%\Moon`) and local model settings (`%USERPROFILE%\.rustharness`).
+Run `moon/installer.sh <source> <output folder of the build> <folder for the installer>` from Git Bash. It needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`) and makes `Moon-1.4.0-setup.exe` from `moon.iss`. It installs for one user without administrator rights. Installing and uninstalling end a running Moon. Uninstalling keeps chats (`%LOCALAPPDATA%\Moon`), interface preferences (`%APPDATA%\Moon`) and local model settings (`%USERPROFILE%\.rustharness`).
 
 ### Publishing an update
 
@@ -171,6 +176,8 @@ Open **Settings → General → Conversation tools** to change the prompt rail, 
 - Finished or idle checklists disappear from the composer. Dismiss an active checklist with its close button. Click the microphone to start dictating and the square to stop, or hold the dictation shortcut. Escape or the × cancels. A local speech model previews the latest phrase about every 800 ms when speech is detected. The caption can change. The final pass uses the full recording and inserts it once at the caret. Reduced motion skips the particle trail.
 
 ## CLI and Windows controls
+
+Type `/` or `/help` in the interactive editor to browse commands. Type a prefix to filter, use ↑/↓ to select and Tab to fill in the name. Escape dismisses the menu. Enter on a partial name completes it first. The live line shows the current activity, elapsed time and available token stats. Ctrl+C detaches while a reply is running. The conversation stays in Moon.
 
 Run `moon .` from a project. Type `/model` or `/chats` to filter choices. Set `/status full`, `/status minimal` or `/status off`. Use `/desktop` for the current installed-profile conversation. `moon doctor` checks the connection. `moon update` checks GitHub. `moon update PATH` prompts before launching a local installer that you trust.
 

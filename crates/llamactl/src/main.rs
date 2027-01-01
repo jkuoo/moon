@@ -56,6 +56,24 @@ fn main() -> ExitCode {
     }
 }
 
+fn image_status(status: &mut Value) {
+    let Some(state) = rh_core::image::status() else { return };
+    status["image_state"] = json!(state);
+    if matches!(state.as_str(), "Loaded" | "Loading" | "Generating") {
+        status["engine"] = json!(rh_core::image::ENGINE);
+        status["model"] = json!(rh_core::image::NAME);
+        status["base_url"] = json!("http://127.0.0.1:18368");
+        status["configured_model"] = json!(rh_core::image::NAME);
+        status["running"] = json!(true);
+        status["healthy"] = json!(state != "Loading");
+        status["loading"] = json!(state == "Loading");
+        status["message"] = json!(format!("Qwen Image 2.1 · {state}"));
+        status["state"] = json!(if state == "Loading" { "loading" } else { "ready" });
+        status["tracked"] = json!(true);
+        status["context_window"] = json!(0);
+    }
+}
+
 fn run(args: &[String]) -> Result<()> {
     let has = |flag: &str| args.iter().any(|a| a == flag);
     match args.first().map(String::as_str) {
@@ -70,7 +88,9 @@ fn run(args: &[String]) -> Result<()> {
             let cfg = Config::load()?;
             let status = server::status(&cfg);
             if has("--json") {
-                println!("{}", serde_json::to_string(&status)?);
+                let mut data = serde_json::to_value(status)?;
+                image_status(&mut data);
+                println!("{data}");
             } else {
                 println!("{}", status.message);
                 if let Some(pid) = status.pid {
@@ -92,6 +112,13 @@ fn run(args: &[String]) -> Result<()> {
                 let mut v=serde_json::to_value(&stats)?;
                 v["engine"]=json!(cfg.server.engine);
                 v["active_requests"]=v["server"]["telemetry"]["work"]["active"].as_u64().or(stats.server.slots_busy).map_or(Value::Null,Value::from);
+                if v["server"].is_object() {
+                    image_status(&mut v["server"]);
+                    if v["server"]["engine"] == "image" {
+                        v["engine"] = json!("image");
+                        v["active_requests"] = json!(u8::from(v["server"]["image_state"]=="Generating"));
+                    }
+                }
                 println!("{v}");
             } else {
                 print_stats(&stats);
@@ -105,6 +132,13 @@ fn run(args: &[String]) -> Result<()> {
             Ok(())
         }
         Some("stop") => {
+            if let Some(state) = rh_core::image::status() {
+                if matches!(state.as_str(), "Loaded" | "Generating") {
+                    let action = if state=="Generating" { "stop" } else { "unload" };
+                    println!("{}", studio::image_action(&Config::load()?,action)?);
+                    return Ok(());
+                }
+            }
             let _lease=rh_core::profiles::switching()?;
             let stopped = server::stop()?;
             let message = if stopped == 0 {
@@ -116,6 +150,10 @@ fn run(args: &[String]) -> Result<()> {
             Ok(())
         }
         Some("restart") => {
+            if matches!(rh_core::image::status().as_deref(), Some("Loaded" | "Generating")) {
+                println!("{}", studio::image_action(&Config::load()?,"restart")?);
+                return Ok(());
+            }
             let _lease=rh_core::profiles::switching()?;
             let cfg = Config::load()?;
             server::stop()?;

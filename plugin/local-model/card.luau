@@ -47,6 +47,9 @@ return function(zeron: any, server: any, readout: any, setup: any)
 	local kept = zeron.store("card", false)
 	local held = ui.state("local_model.card", false :: any)
 
+	-- Only position and folding persist. Start each window with the popover closed.
+	local visible = ui.state("local_model.card.visible", false)
+	local closedAt = -1000
 	local function look(track: boolean): any
 		local now = if track then held:get() else held:peek()
 		if type(now) ~= "table" then
@@ -77,7 +80,7 @@ return function(zeron: any, server: any, readout: any, setup: any)
 	end
 
 	function M.open(): boolean
-		return setup.configured() and look(true).open == true
+		return setup.configured() and visible:get()
 	end
 
 	function M.collapsed(): boolean
@@ -85,7 +88,10 @@ return function(zeron: any, server: any, readout: any, setup: any)
 	end
 
 	function M.toggle()
-		keep({ open = look(false).open ~= true })
+		-- An outside press on the indicator dismisses the panel before
+		-- the corresponding click arrives. Don't reopen on that release.
+		if ui.now() - closedAt < 250 then return end
+		visible:set(not visible:peek())
 	end
 
 	local born = ui.now()
@@ -357,13 +363,6 @@ return function(zeron: any, server: any, readout: any, setup: any)
 				id = "local-model-card",
 				role = "group",
 				label = "Local model",
-				absolute = true,
-				left = function(): number
-					return spot(true).x - origin:get().x
-				end,
-				top = function(): number
-					return spot(true).y - origin:get().y
-				end,
 				w = ui.raw(WIDTH, "a compact card over the window"),
 				pointer_events = "auto",
 				on_resize = function(box: { w: number, h: number })
@@ -402,7 +401,7 @@ return function(zeron: any, server: any, readout: any, setup: any)
 						size = "sm",
 						tone = "quiet",
 						on_click = function()
-							keep({ open = false })
+							visible:set(false)
 						end,
 					},
 				},
@@ -432,11 +431,29 @@ return function(zeron: any, server: any, readout: any, setup: any)
 			h = 0,
 			overflow = "visible",
 			pointer_events = "none",
-			ui.presence(function(): string
-				return if M.open() and ready:get() then "open" else "closed"
-			end, function(shown: string): Node
-				return if shown == "open" then card() else ui.div {}
-			end, { w_full = true, h_full = true }),
+			-- Anchor at the movable card position. The native popover lets an
+			-- outside press reach its intended target and handles Escape too.
+			ui.popover {
+				anchor = ui.div {
+					absolute = true, w = 1, h = 1, pointer_events = "none",
+					left = function() return spot(true).x - origin:get().x end,
+					top = function() return spot(true).y - origin:get().y - 1 end,
+				},
+				open = function() return ready:get() and M.open() end,
+				on_close = function()
+					closedAt = ui.now()
+					let_go()
+					visible:set(false)
+				end,
+				label = "Local model", autofocus = false, dismiss_on_backdrop = true,
+				placement = { side = "bottom", align = "start", offset = 0 },
+				w = WIDTH, p = 0, border = 0, bg = "#00000000",
+				-- The runtime's lazy build helper requires a writable state,
+				-- while a controlled popup reports dismissals to on_close.
+				ui.presence(function() return M.open() end, function(shown)
+					return if shown then card() else ui.div {}
+				end, { w_full = true }),
+			},
 		}
 	end
 

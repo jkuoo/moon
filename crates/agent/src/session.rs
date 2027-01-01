@@ -40,6 +40,8 @@ pub struct State {
 }
 
 pub struct Session {
+    /// Ephemeral chat-scoped image publication context. Never serialized.
+    pub image_context: std::sync::Mutex<Vec<(String, String)>>,
     pub state: tokio::sync::Mutex<State>,
     /// Set while a turn is running; cancelling it stops the turn.
     pub cancel: std::sync::Mutex<Option<CancellationToken>>,
@@ -53,6 +55,7 @@ impl Session {
     pub fn new(state: State) -> Self {
         Self {
             tally: Tally::new(&state.id),
+            image_context: Default::default(),
             state: tokio::sync::Mutex::new(state),
             cancel: std::sync::Mutex::new(None),
             allowed: std::sync::Mutex::new(std::collections::HashSet::new()),

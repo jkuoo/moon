@@ -1,0 +1,131 @@
+diff --git a/crates/engine/src/sessions.rs b/crates/engine/src/sessions.rs
+--- a/crates/engine/src/sessions.rs
++++ b/crates/engine/src/sessions.rs
+@@ -2536,6 +2536,11 @@
+         const MAX_AUTO_RESUME: u32 = 3;
+         const RESUME_FRESH_MS: i64 = 12 * 60 * 60 * 1000;
+ 
++        // An OS reboot is a new recovery budget. Keep the crash-loop guard
++        // across engine restarts within this boot. Allow one second of skew
++        // because sysinfo rounds both wall time and uptime to whole seconds.
++        let boot_ms = sysinfo::System::boot_time().saturating_sub(1) as i64 * 1_000;
++
+         let mut cut_off: std::collections::BTreeMap<String, Option<i64>> = self
+             .inner
+             .journal
+@@ -2594,10 +2599,9 @@
+                 .events_rev(&chat_id)
+                 .map(|events| turn_tail(events.map_while(Result::ok).map(|(_, e)| e), !crashed))
+                 .unwrap_or_default();
+-            let attempts = self
+-                .inner
+-                .journal
+-                .resume_attempts(&chat_id, now - RESUME_FRESH_MS);
++            // The turn itself can predate this boot. Only trim its retry ledger.
++            let attempts_since = boot_ms.max(now - RESUME_FRESH_MS);
++            let attempts = self.inner.journal.resume_attempts(&chat_id, attempts_since);
+             let request = prompt
+                 .as_ref()
+                 .and_then(|(_, text)| self.revival_request(&chat_id, text));
+@@ -2631,7 +2635,7 @@
+                     .to_owned(),
+                 Pickup::Exhausted => format!(
+                     "Run interrupted by engine restart — not resumed automatically after \
+-                     {MAX_AUTO_RESUME} tries in a row; send a message to continue"
++                     {MAX_AUTO_RESUME} tries since system startup. Send a message to continue."
+                 ),
+                 Pickup::Skip => "Run interrupted by engine restart".to_owned(),
+             };
+@@ -2679,7 +2683,7 @@
+             let attempt =
+                 self.inner
+                     .journal
+-                    .note_resume_attempt(&chat_id, now, now - RESUME_FRESH_MS);
++                    .note_resume_attempt(&chat_id, now, attempts_since);
+             let continuation = (tail.reached_provider && answered_in(&entries, &user_id))
+                 .then(|| revival_prompt(&prompt_text));
+             lock(&self.inner.revivals).insert(
+diff --git a/crates/engine/tests/run_recovery.rs b/crates/engine/tests/run_recovery.rs
+--- a/crates/engine/tests/run_recovery.rs
++++ b/crates/engine/tests/run_recovery.rs
+@@ -500,6 +500,80 @@
+         notes.iter().any(|n| n.contains("waited for your answer")),
+         "{notes:?}"
+     );
++    core.shutdown().await;
++}
++
++// Simulate the persisted state at sign-in without changing the host clock.
++fn exhaust_previous_boot(dir: &std::path::Path) {
++    let previous = sysinfo::System::boot_time() as i64 * 1_000 - 10_000;
++    let ledger = journal(dir);
++    ledger.clear_resume_attempts(CHAT);
++    for _ in 0..3 {
++        ledger.note_resume_attempt(CHAT, previous, 0);
++    }
++    assert_eq!(ledger.resume_attempts(CHAT, 0), 3);
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn one_task_continues_through_five_system_restarts() {
++    let tmp = tempfile::tempdir().unwrap();
++    let dir = data_dir(&tmp);
++    let mut core = hold_a_turn(&dir, false).await;
++    for _ in 0..4 {
++        core.shutdown().await;
++        drop(core);
++        exhaust_previous_boot(&dir);
++        core = assemble(
++            &dir,
++            HoldingHarness {
++                ask: false,
++                on_interrupt: OnInterrupt::End,
++            },
++        );
++        wait_for(
++            || {
++                core.sessions
++                    .session_status(CHAT)
++                    .is_some_and(|s| s.status == SessionStatus::Working)
++                    && entries_now(&core).iter().any(|e| {
++                        e.status == Some(MessageStatus::Streaming)
++                            && e.parts.iter().any(
++                                |p| matches!(p, MessagePart::Text { text, .. } if !text.is_empty()),
++                            )
++                    })
++            },
++            "working again on the same task",
++        )
++        .await;
++        assert_eq!(journal(&dir).resume_attempts(CHAT, 0), 1);
++    }
++    core.shutdown().await;
++    drop(core);
++    exhaust_previous_boot(&dir);
++    let requests: RequestLog = Default::default();
++    let core = assemble(&dir, ScriptedHarness::completing(&requests, "hs-held"));
++    wait_for(|| complete_assistant_count(&core) == 1, "last reply").await;
++    {
++        let log = requests.lock().unwrap();
++        assert_eq!(log.len(), 1);
++        assert!(log[0].prompt.contains("Continue where you left off"));
++        assert!(log[0].prompt.contains("long task"));
++    }
++    let entries = entries_now(&core);
++    assert_eq!(entries.iter().filter(|e| e.role == MessageRole::User).count(), 1);
++    core.shutdown().await;
++}
++
++#[tokio::test]
++async fn abrupt_power_loss_also_ignores_attempts_from_the_previous_boot() {
++    let tmp = tempfile::tempdir().unwrap();
++    let dir = data_dir(&tmp);
++    manufacture_crash(&dir, "long task", Some("partial"), &[session_started("hs-crash")]);
++    exhaust_previous_boot(&dir);
++    let requests: RequestLog = Default::default();
++    let core = assemble(&dir, ScriptedHarness::completing(&requests, "hs-after"));
++    wait_for(|| complete_assistant_count(&core) == 1, "resumed reply").await;
++    assert_eq!(requests.lock().unwrap().len(), 1);
+     core.shutdown().await;
+ }
+ 

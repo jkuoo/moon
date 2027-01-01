@@ -11,7 +11,7 @@
 #ifndef OutputDir
   #define OutputDir "."
 #endif
-#define AppVersion "1.3.0"
+#define AppVersion "1.4.0"
 
 [Setup]
 AppId={{E69AD026-3115-4650-BB24-288E3C131839}

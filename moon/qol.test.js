@@ -38,6 +38,18 @@ try {
   fs.writeFileSync(script, tests.replace('-- MODULES', () => body).replace('-- PICKER', () => picker)
     .replace('-- CONTROLS', () => controls));
   execFileSync(process.argv[3] || 'luau', [script], { stdio: 'inherit' });
+  const rotation = fs.readFileSync(path.join(__dirname, 'rotation.test.luau'), 'utf8');
+  const plugin = fs.readFileSync(path.join(ui, '../plugins-builtin/account-switch/init.luau'), 'utf8');
+  fs.writeFileSync(script, rotation.replace('-- ROTATION', () => plugin));
+  execFileSync(process.argv[3] || 'luau', [script], { stdio: 'inherit' });
+  const navigation = fs.readFileSync(path.join(__dirname, 'navigation.test.luau'), 'utf8');
+  const layout = fs.readFileSync(path.join(ui, 'ds/composer_layout.luau'), 'utf8');
+  const logic = 'local Layout = (function()\n' + layout + '\nend)()\n'
+    + section('screens/chat/shared.luau', 'function M.paste_text', 'function M.attach_pasted_image')
+    + section('screens/chat/carried.luau', 'function M.pack(', 'function M.text(')
+    + section('screens/shell/sidebar.luau', 'local function matches(', 'local shelf = ui.computed');
+  fs.writeFileSync(script, navigation.replace('-- NAVIGATION', () => logic));
+  execFileSync(process.argv[3] || 'luau', [script], { stdio: 'inherit' });
 } finally {
   fs.unlinkSync(script);
   fs.rmdirSync(dir);

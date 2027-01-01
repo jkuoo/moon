@@ -1,6 +1,7 @@
 -- Owns the local engine editor and library independently of the lifetime of a page.
 -- A profile can be inspected without switching the model that serves a chat.
 local function engine_name(id)
+	if id == "image" then return "Image generation" end
 	return if id == "strata" then "Strata" else "llama.cpp"
 end
 
@@ -137,6 +138,14 @@ return function(zeron, ctl, server, setup, sync)
 		server.read_log(true)
 		setup.check()
 		sync.recheck()
+	end
+
+	function M.image(verb)
+		local labels = {load="Loading",unload="Unloading",restart="Restarting",stop="Stopping"}
+		M.request(labels[verb] .. " image model…", {"profile","image",verb,"--json"}, function(json)
+			success(json, "Image model updated.")
+			changed()
+		end)
 	end
 
 	function M.choose(engine)

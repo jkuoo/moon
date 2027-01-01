@@ -1,0 +1,39 @@
+--- a/apps/zgx/ui/screens/chat/store.luau
++++ b/apps/zgx/ui/screens/chat/store.luau
+@@ -98,7 +98,7 @@
+ local function profile_row(p: any): any
+ 	if type(p) ~= "table" or type(p.id) ~= "string" or #p.id ~= 19 or not string.match(p.id, "^lm%-%x+$")
+ 		or type(p.name) ~= "string" or not string.find(p.name, "%S")
+-		or (p.engine ~= "strata" and p.engine ~= "llama.cpp") then
++		or (p.engine ~= "strata" and p.engine ~= "llama.cpp" and p.engine ~= "image") then
+ 		return nil
+ 	end
+ 	local levels = {}
+@@ -115,7 +115,7 @@
+ 	if type(p.quant) == "string" and p.quant ~= "" and not string.find(label, p.quant, 1, true) then
+ 		label ..= " · " .. p.quant
+ 	end
+-	local engine = if p.engine == "strata" then "Strata" else "llama.cpp"
++	local engine = if p.engine == "image" then "Image generation" elseif p.engine == "strata" then "Strata" else "llama.cpp"
+ 	return {
+ 		value = LOCAL .. "/" .. (if active then p.name else p.id),
+ 		label = label, harness = LOCAL, default = active, efforts = levels,
+--- a/crates/engine/tests/side_chats.rs
++++ b/crates/engine/tests/side_chats.rs
+@@ -260,7 +260,15 @@
+         local function check(is_local,needed,visible)
+             result = {["local"]=is_local, needed=needed}
+             files.check()
+-            assert(files.configured()==visible and panel.open()==visible)
++            assert(files.configured()==visible)
++            -- A persisted open flag cannot open the panel on launch.
++            assert(not panel.open())
++            if visible then
++                panel.toggle()
++                assert(panel.open())
++                panel.toggle()
++                assert(not panel.open())
++            end
+         end
+         check(true,true,false)
+         check(false,false,false)

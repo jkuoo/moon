@@ -308,6 +308,29 @@ return function(studio, server)
 					local engine = info.engine
 					if not engine then return ui.div {} end
 					local rows, ordered, byPath = {}, {}, {}
+					-- Image generation is independent of the text profile being edited.
+					for _, p in info.profiles or {} do
+						if p.engine ~= "image" then continue end
+						local function state()
+							return server.text("image_state") or p.state or "Unloaded"
+						end
+						local function locked()
+							return busy() or server.acting() ~= "" or state()=="Generating" or state()=="Loading"
+						end
+						local function control(label, verb, disabled, tone)
+							return button(label, function() studio.image(verb) end, disabled, tone)
+						end
+						table.insert(rows, Settings.Row {
+							label=p.name, stacked=true,
+							description=function() return "Image generation · " .. state() .. " · 768 × 768 PNG" end,
+							control=tools(
+								control("Load","load",function() return locked() or state()=="Loaded" end,"primary"),
+								control("Unload","unload",function() return locked() or state()=="Unloaded" end),
+								control("Restart","restart",locked),
+								control("Stop","stop",function() return busy() or state()~="Generating" end,"ghost")
+							),
+						})
+					end
 					local function key(path) return string.lower((string.gsub(path, "/", "\\"))) end
 					for _, p in info.profiles or {} do
 						if p.engine == engine and str(p.path) ~= "" then byPath[key(p.path)] = p end

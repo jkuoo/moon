@@ -1,5 +1,5 @@
 //! Inline prompt. Keep scrollback intact. History lives only for this process.
-use crate::{Result, V, chat, clean, json, word};
+use crate::{Result, V, clean, json, word};
 use crossterm::{
     cursor::{Hide, MoveTo, MoveToColumn, MoveUp},
     event::{
@@ -15,10 +15,10 @@ use std::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-const ACCENT: &str = "38;5;141";
-const DIM: &str = "38;5;245";
+pub(crate) const ACCENT: &str = "38;5;141";
+pub(crate) const DIM: &str = "38;5;245";
 
-fn color(text: &str, code: &str) -> String {
+pub(crate) fn color(text: &str, code: &str) -> String {
     if colors() {
         format!("\x1b[{code}m{text}\x1b[0m")
     } else {
@@ -28,9 +28,9 @@ fn color(text: &str, code: &str) -> String {
 fn width() -> usize {
     (terminal::size().map(|(w, _)| w as usize).unwrap_or(80))
         .saturating_sub(2)
-        .clamp(16, 104)
+        .clamp(6, 120)
 }
-fn clip(s: &str, n: usize) -> String {
+pub(crate) fn clip(s: &str, n: usize) -> String {
     if s.width() <= n {
         return s.to_owned();
     }
@@ -67,6 +67,18 @@ fn provider(id: &str) -> &str {
         other => other,
     }
 }
+fn display_model(id: &str) -> String {
+    if let Some(rest) = id.strip_prefix("claude-")
+        && let Some((family, version)) = rest.split_once('-')
+        && matches!(family, "opus" | "sonnet" | "haiku" | "fable")
+        && version.split('-').all(|v| v.parse::<u8>().is_ok())
+    {
+        let mut name = family.to_string();
+        name[..1].make_ascii_uppercase();
+        return format!("{name} {}", version.replace('-', "."));
+    }
+    id.to_owned()
+}
 fn status(c: &V, w: usize) -> String {
     let style = preference();
     if style == "off" {
@@ -74,7 +86,9 @@ fn status(c: &V, w: usize) -> String {
     }
     if style == "minimal" {
         return clip(
-            &clean(c["model"].as_str().unwrap_or(provider(word(c, "harness")))),
+            &clean(&display_model(
+                c["model"].as_str().unwrap_or(provider(word(c, "harness"))),
+            )),
             w,
         );
     }
@@ -82,7 +96,8 @@ fn status(c: &V, w: usize) -> String {
     if fields[0].is_empty() {
         return clip("Choose a model with /model", w);
     }
-    if let Some(m) = c["model"].as_str() {
+    let model = c["model"].as_str().map(display_model);
+    if let Some(m) = &model {
         fields.push(m)
     }
     if let Some(level) = c["reasoning"].as_str() {
@@ -118,7 +133,7 @@ fn moon_size(w: usize, foot: usize) -> usize {
     foot.saturating_sub(2).min(w.saturating_sub(12) / 2).min(40)
 }
 
-fn screen(w: usize, h: usize, dir: &str, rows: &[V], t: f32) -> Vec<String> {
+fn screen(w: usize, h: usize, dir: &str, t: f32) -> Vec<String> {
     let mut lines = vec![String::new(); h];
     if h < 2 {
         return lines;
@@ -129,38 +144,14 @@ fn screen(w: usize, h: usize, dir: &str, rows: &[V], t: f32) -> Vec<String> {
         "Moon"
     };
     lines[0] = color(&pair(brand, dir, w), ACCENT);
-    let recent = if h >= 16 { rows.len().min(3) } else { 0 };
-    let combined = w >= 42 && recent > 0;
-    let foot = h.saturating_sub(recent + if combined || recent == 0 { 1 } else { 2 });
-    let keys = if w >= 64 && recent > 0 {
-        "/resume 1    /chats    /model    /usage    /help"
-    } else {
-        "/chats   /model   /help"
-    };
-    if recent > 0 {
-        let heading = if combined {
-            format!("Recent chats{:>pad$}", keys, pad = w - 12)
-        } else {
-            "Recent chats".to_string()
-        };
-        lines[foot] = color(&heading, DIM);
-        for (n, c) in rows.iter().take(recent).enumerate() {
-            let left = format!("  {}   {}", n + 1, chat::title(c));
-            let name = clean(provider(word(&c["config"], "harness")));
-            lines[foot + n + 1] = pair(&left, &name, w)
-        }
-    }
-    if h >= 4 && !combined {
-        lines[h - 1] = color(&clip(keys, w), DIM);
-    }
-    let size = moon_size(w, foot);
+    let size = moon_size(w, h);
     if size >= 4 {
         let pad = " ".repeat((w - size * 2 - 12) / 2);
         for (n, line) in crate::lunar::render(size, t, colors())
             .into_iter()
             .enumerate()
         {
-            lines[1 + (foot - 1 - size) / 2 + n] = format!("{pad}{line}")
+            lines[1 + (h - 1 - size) / 2 + n] = format!("{pad}{line}")
         }
     }
     lines
@@ -179,12 +170,19 @@ fn with_caret(text: &str, pos: usize) -> String {
 struct Welcome {
     size: (u16, u16),
     lines: Vec<String>,
+    palette: bool,
 }
 
 impl Welcome {
     // Every animated row has a fixed width including blank dots. Overwrite it
     // in place, without erasing it first or touching the editor during a tick.
-    fn update(&mut self, size: (u16, u16), x: u16, lines: Vec<String>) -> io::Result<Vec<u8>> {
+    fn update(
+        &mut self,
+        size: (u16, u16),
+        x: u16,
+        lines: Vec<String>,
+        palette: bool,
+    ) -> io::Result<Vec<u8>> {
         let resized = self.size != size;
         if !resized && self.lines == lines {
             return Ok(Vec::new());
@@ -195,7 +193,13 @@ impl Welcome {
             queue!(frame, Clear(ClearType::All))?;
         }
         for (i, line) in lines.iter().enumerate() {
-            if !line.is_empty() && (resized || self.lines.get(i) != Some(line)) {
+            if !resized && line.is_empty() && self.lines.get(i).is_some_and(|s| !s.is_empty()) {
+                queue!(
+                    frame,
+                    MoveTo(x, i as u16 + 1),
+                    Clear(ClearType::UntilNewLine)
+                )?;
+            } else if !line.is_empty() && (resized || self.lines.get(i) != Some(line)) {
                 let trimmed = line.trim_start_matches(' ');
                 let skip = line.len() - trimmed.len();
                 // Leading spaces inside the moon can change as stars pulse.
@@ -207,9 +211,14 @@ impl Welcome {
                 let skip = if resized { skip } else { skip.min(prev) };
                 queue!(frame, MoveTo(x + skip as u16, i as u16 + 1))?;
                 frame.extend_from_slice(&line.as_bytes()[skip..]);
+                // A palette entry may replace a wider line of art and vice versa.
+                if !resized && (palette || self.palette) {
+                    queue!(frame, Clear(ClearType::UntilNewLine))?;
+                }
             }
         }
         queue!(frame, EndSynchronizedUpdate)?;
+        self.palette = palette;
         self.lines = lines;
         self.size = size;
         Ok(frame)
@@ -218,13 +227,7 @@ impl Welcome {
 
 pub fn preview(w: usize, t: f32) {
     let w = w.clamp(16, 160);
-    let rows = [
-        ("Fix the sidebar spacing", "claude-code"),
-        ("Add keyboard shortcuts", "codex"),
-        ("Review the build", "devin"),
-    ]
-    .map(|(t, h)| json!({"title":t,"config":{"harness":h}}));
-    for line in screen(w, 24, "~/Projects/demo", &rows, t) {
+    for line in screen(w, 24, "~/Projects/demo", t) {
         println!("{line}")
     }
     println!(
@@ -262,19 +265,84 @@ impl Drop for Raw {
     }
 }
 
-pub fn prompt(config: &V, history: &[String], home: Option<&[V]>) -> Result<Option<String>> {
+// Only the command name participates in completion. Never populate a menu
+// from saved chats, pasted message bodies or arguments.
+const COMMANDS: &[(&str, &str)] = &[
+    ("model", "Choose a model"),
+    ("resume", "Reopen a conversation"),
+    ("new", "Start a new chat"),
+    ("usage", "View token usage"),
+    ("settings", "Show chat settings"),
+    ("chats", "Find a saved chat"),
+    ("history", "Show previous messages"),
+    ("providers", "Check provider connections"),
+    ("models", "List model IDs"),
+    ("effort", "Change reasoning effort"),
+    ("option", "View or set model options"),
+    ("plan", "Turn plan mode on or off"),
+    ("access", "Choose supervised or edits"),
+    ("queue", "Queue a message"),
+    ("watch", "Follow a running reply"),
+    ("stop", "Request a stop"),
+    ("answer", "Answer a pending question"),
+    ("compact", "Compact supported conversations"),
+    ("fork", "Branch this chat"),
+    ("checkpoint", "Save a file checkpoint"),
+    ("rewind", "Review rewind options"),
+    ("import", "Import a conversation"),
+    ("export", "Export to a file"),
+    ("desktop", "Open in Moon IDE"),
+    ("status", "Set full, minimal or off"),
+    ("help", "Browse commands"),
+    ("exit", "Leave Moon"),
+];
+
+fn matches_for(buf: &[char]) -> Vec<(&'static str, &'static str)> {
+    let Some(('/', rest)) = buf.split_first() else {
+        return vec![];
+    };
+    if rest.len() > 16 || !rest.iter().all(char::is_ascii_alphabetic) {
+        return vec![];
+    }
+    let query: String = rest.iter().collect();
+    COMMANDS
+        .iter()
+        .copied()
+        .filter(|(cmd, _)| cmd.starts_with(&query))
+        .collect()
+}
+
+fn command_rows(options: &[(&str, &str)], selected: usize, w: usize, limit: usize) -> Vec<String> {
+    let first = selected
+        .saturating_sub(limit / 2)
+        .min(options.len().saturating_sub(limit));
+    options
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(limit)
+        .map(|(i, (name, desc))| {
+            let row = clip(
+                &format!(
+                    "{} /{name:<12} {desc}",
+                    if i == selected { "›" } else { " " }
+                ),
+                w,
+            );
+            color(&row, if i == selected { ACCENT } else { DIM })
+        })
+        .collect()
+}
+
+pub fn prompt(config: &V, history: &[String], home: bool) -> Result<Option<String>> {
     let interactive = io::stdin().is_terminal()
         && io::stdout().is_terminal()
         && env::var_os("MOON_PLAIN").is_none();
     let (tw, th) = terminal::size().unwrap_or((80, 24));
-    let splash = home.is_some() && interactive && th >= 13 && tw >= 28;
+    let splash = home && interactive && th >= 13 && tw >= 28;
     let dir = directory();
-    if let Some(rows) = home
-        && !splash
-    {
+    if home && !splash {
         println!("Moon  ·  {dir}\n{}", super::settings::label(config));
-        chat::show(&rows[..rows.len().min(5)]);
-        println!("/chats   /model   /usage   /help");
     }
     if !interactive || tw < 20 || th < 6 {
         return crate::line("\n› ");
@@ -294,8 +362,7 @@ pub fn prompt(config: &V, history: &[String], home: Option<&[V]>) -> Result<Opti
             event::EnableFocusChange
         )?;
     } else {
-        write!(out, "\r\n\r\n\r\n\r\n")?;
-        queue!(out, MoveUp(3))?;
+        write!(out, "\r\n")?;
     }
     let mut welcome = Welcome::default();
     let mut buf = Vec::<char>::new();
@@ -303,9 +370,10 @@ pub fn prompt(config: &V, history: &[String], home: Option<&[V]>) -> Result<Opti
     let mut at = history.len();
     let mut draft = Vec::new();
     let mut exit = false;
+    let mut selected = 0usize;
     loop {
         let (tw, th) = terminal::size().unwrap_or((80, 24));
-        if splash && (tw < 10 || th < 7) {
+        if tw < 10 || th < 7 {
             welcome = Welcome::default();
             if let Event::Key(k) = event::read()?
                 && k.modifiers.contains(Mod::CONTROL)
@@ -323,6 +391,24 @@ pub fn prompt(config: &V, history: &[String], home: Option<&[V]>) -> Result<Opti
         };
         let x = tw.saturating_sub(w as u16) / 2;
         let y = th.saturating_sub(5);
+        let options = matches_for(&buf);
+        let limit = th.saturating_sub(if splash { 8 } else { 5 }).min(5) as usize;
+        selected = selected.min(options.len().saturating_sub(1));
+        let rows = command_rows(&options, selected, w, limit);
+        let palette = !rows.is_empty();
+        let footer = if palette {
+            let hint = if w >= 52 {
+                "↑↓ select   Tab complete   Esc cancel"
+            } else {
+                "↑↓   Tab   Esc"
+            };
+            color(
+                &clip(&format!("{}/{}   {hint}", selected + 1, options.len()), w),
+                DIM,
+            )
+        } else {
+            color(&status(config, w), DIM)
+        };
         let rule = color(&"─".repeat(w), DIM);
         let mut start = pos;
         let mut col = 0;
@@ -358,30 +444,63 @@ pub fn prompt(config: &V, history: &[String], home: Option<&[V]>) -> Result<Opti
             } else {
                 0.0
             };
-            let mut lines = screen(w, (y - 1) as usize, &dir, home.unwrap(), t);
+            let h = (y - 1) as usize;
+            let mut lines = if palette {
+                // Reserve a fixed menu area so filtering never resizes the moon.
+                let mut lines = screen(w, (h - limit).saturating_sub(1).max(2), &dir, 0.);
+                lines.resize(h - rows.len(), String::new());
+                lines.extend(rows);
+                lines
+            } else {
+                screen(w, h, &dir, t)
+            };
             lines.extend([
                 rule.clone(),
                 format!("{} {rendered}", color("›", ACCENT)),
                 rule,
-                color(&status(config, w), DIM),
+                footer,
             ]);
-            let frame = welcome.update((tw, th), x, lines)?;
+            let frame = welcome.update((tw, th), x, lines, palette)?;
             if !frame.is_empty() {
                 out.write_all(&frame)?;
                 out.flush()?;
             }
-            if animated && focused && !event::poll(std::time::Duration::from_millis(66))? {
+            if animated
+                && focused
+                && !palette
+                && !event::poll(std::time::Duration::from_millis(66))?
+            {
                 continue;
             }
         } else {
-            queue!(out, MoveToColumn(0), Clear(ClearType::FromCursorDown))?;
-            write!(
-                out,
-                "{rule}\r\n{} {rendered}\r\n{rule}\r\n{}",
-                color("›", ACCENT),
-                color(&status(config, w), DIM)
+            // The editor owns only the rows below the last reply. A redraw
+            // must not erase any part of the permanent transcript.
+            let mut frame = Vec::new();
+            queue!(
+                frame,
+                BeginSynchronizedUpdate,
+                Hide,
+                MoveToColumn(0),
+                Clear(ClearType::FromCursorDown)
             )?;
-            execute!(out, MoveUp(2), MoveToColumn((col + 2) as u16))?;
+            write!(
+                frame,
+                "{rule}\r\n{} {rendered}\r\n{rule}",
+                color("›", ACCENT)
+            )?;
+            for line in &rows {
+                write!(frame, "\r\n{line}")?;
+            }
+            write!(frame, "\r\n{footer}")?;
+            queue!(
+                frame,
+                MoveUp(2 + rows.len() as u16),
+                MoveToColumn((col + 2) as u16),
+                crossterm::cursor::Show,
+                EndSynchronizedUpdate
+            )?;
+            out.write_all(&frame)?;
+            out.flush()?;
         }
         let ev = event::read()?;
         if !splash {
@@ -391,12 +510,42 @@ pub fn prompt(config: &V, history: &[String], home: Option<&[V]>) -> Result<Opti
             Event::FocusLost => focused = false,
             Event::FocusGained => focused = true,
             Event::Paste(s) => {
+                selected = 0;
                 let paste = clean(&s).replace('\t', "    ");
                 buf.splice(pos..pos, paste.chars());
                 pos += paste.chars().count()
             }
             Event::Key(k) if k.kind != KeyEventKind::Release => {
                 let ctrl = k.modifiers.contains(Mod::CONTROL);
+                if palette && matches!(k.code, Key::Up | Key::Down) {
+                    selected = if k.code == Key::Up {
+                        (selected + options.len() - 1) % options.len()
+                    } else {
+                        (selected + 1) % options.len()
+                    };
+                    continue;
+                }
+                if k.code == Key::Enter
+                    && matches!(buf.iter().collect::<String>().trim(), "/help" | "/?")
+                {
+                    buf = vec!['/'];
+                    pos = 1;
+                    selected = 0;
+                    continue;
+                }
+                // A partial match only fills in the name, never runs an action.
+                if palette
+                    && (k.code == Key::Tab
+                        || (k.code == Key::Enter
+                            && k.modifiers.is_empty()
+                            && options[selected].0.len() + 1 != buf.len()))
+                {
+                    buf = format!("/{} ", options[selected].0).chars().collect();
+                    pos = buf.len();
+                    selected = 0;
+                    continue;
+                }
+                selected = 0;
                 match k.code {
                     Key::Char('c' | 'd') if ctrl && buf.is_empty() => {
                         exit = true;
@@ -414,6 +563,7 @@ pub fn prompt(config: &V, history: &[String], home: Option<&[V]>) -> Result<Opti
                         buf.insert(pos, '\n');
                         pos += 1
                     }
+                    Key::Enter if buf.is_empty() => continue,
                     Key::Enter => break,
                     Key::Left => pos = pos.saturating_sub(1),
                     Key::Right => pos = (pos + 1).min(buf.len()),
@@ -457,7 +607,7 @@ pub fn prompt(config: &V, history: &[String], home: Option<&[V]>) -> Result<Opti
     }
     drop(raw);
     let s: String = buf.into_iter().collect();
-    if !exit {
+    if !exit && !s.starts_with('/') && !s.trim().is_empty() {
         write!(
             out,
             "{} {}\r\n",
@@ -472,6 +622,47 @@ pub fn prompt(config: &V, history: &[String], home: Option<&[V]>) -> Result<Opti
 mod tests {
     use super::*;
     #[test]
+    fn palette_filters_names_but_never_messages_or_arguments() {
+        let menu = |s: &str| matches_for(&s.chars().collect::<Vec<_>>());
+        for text in [
+            "",
+            "hello",
+            "try /model",
+            "/resume 2",
+            "/model ",
+            "/queue\nreply",
+        ] {
+            assert!(menu(text).is_empty());
+        }
+        let all = menu("/");
+        assert_eq!(all.len(), COMMANDS.len());
+        assert_eq!(
+            menu("/re").iter().map(|m| m.0).collect::<Vec<_>>(),
+            ["resume", "rewind"]
+        );
+        assert_eq!(command_rows(&all, all.len() - 1, 30, 5).len(), 5);
+        assert!(
+            command_rows(&all, all.len() - 1, 30, 5)
+                .last()
+                .unwrap()
+                .contains("› /exit")
+        );
+    }
+
+    #[test]
+    fn labels_keep_unknown_versions_intact() {
+        assert_eq!(display_model("claude-opus-5-5"), "Opus 5.5");
+        for id in [
+            "claude-opus-5-5-20261201",
+            "custom-model",
+            "gpt-6",
+            "claude-future",
+        ] {
+            assert_eq!(display_model(id), id);
+        }
+    }
+
+    #[test]
     fn rows_fit_terminal() {
         for width in [16, 24, 40, 64, 80, 104] {
             let s = pair("  2   Moon 日本語 long chat title", "Claude Code", width);
@@ -481,40 +672,39 @@ mod tests {
     }
 
     #[test]
-    fn larger_moon_fits_with_and_without_recent_chats() {
-        let chats = vec![json!({"title":"Sample"}); 3];
+    fn welcome_is_quiet_and_fits_the_terminal() {
         for (w, h) in [(24, 7), (38, 18), (42, 18), (64, 18), (86, 24), (120, 55)] {
-            for count in 0..=3 {
-                let lines = screen(w, h, "demo", &chats[..count], 0.);
-                assert_eq!(lines.len(), h);
-                let art = lines
-                    .iter()
-                    .filter(|l| l.chars().any(|c| ('\u{2800}'..='\u{28ff}').contains(&c)))
-                    .count();
-                assert!(art >= 4);
-                assert!(art * 2 + 12 <= w);
-                if (w, h) == (86, 24) {
-                    assert!(art >= 18);
-                }
-                if h > 40 {
-                    assert_eq!(art, 40);
-                }
-                for line in lines {
-                    let mut escaped = false;
-                    let text: String = line
-                        .chars()
-                        .filter(|&c| {
-                            if escaped {
-                                escaped = c != 'm';
-                                false
-                            } else {
-                                escaped = c == '\x1b';
-                                !escaped
-                            }
-                        })
-                        .collect();
-                    assert!(text.width() <= w);
-                }
+            let lines = screen(w, h, "demo", 0.);
+            assert_eq!(lines.len(), h);
+            assert!(!lines.join("").contains("Recent chats"));
+            assert!(!lines.join("").contains('/'));
+            let art = lines
+                .iter()
+                .filter(|l| l.chars().any(|c| ('\u{2800}'..='\u{28ff}').contains(&c)))
+                .count();
+            assert!(art >= 4);
+            assert!(art * 2 + 12 <= w);
+            if (w, h) == (86, 24) {
+                assert!(art >= 18);
+            }
+            if h > 40 {
+                assert_eq!(art, 40);
+            }
+            for line in lines {
+                let mut escaped = false;
+                let text: String = line
+                    .chars()
+                    .filter(|&c| {
+                        if escaped {
+                            escaped = c != 'm';
+                            false
+                        } else {
+                            escaped = c == '\x1b';
+                            !escaped
+                        }
+                    })
+                    .collect();
+                assert!(text.width() <= w);
             }
         }
     }
@@ -523,10 +713,15 @@ mod tests {
     fn animation_only_overwrites_changed_rows_with_cursor_hidden() {
         let mut home = Welcome::default();
         let draw = |art: &str| vec!["Moon".into(), art.into(), "Editor".into()];
-        let first = home.update((80, 24), 2, draw("    *")).unwrap();
+        let first = home.update((80, 24), 2, draw("    *"), false).unwrap();
         assert!(!first.is_empty());
-        assert!(home.update((80, 24), 2, draw("    *")).unwrap().is_empty());
-        let delta = String::from_utf8(home.update((80, 24), 2, draw("     ")).unwrap()).unwrap();
+        assert!(
+            home.update((80, 24), 2, draw("    *"), false)
+                .unwrap()
+                .is_empty()
+        );
+        let delta =
+            String::from_utf8(home.update((80, 24), 2, draw("     "), false).unwrap()).unwrap();
         assert!(delta.starts_with("\x1b[?2026h\x1b[?25l"));
         assert!(delta.ends_with(" \x1b[?2026l"));
         for unwanted in [
@@ -540,7 +735,8 @@ mod tests {
         ] {
             assert!(!delta.contains(unwanted));
         }
-        let resize = String::from_utf8(home.update((70, 22), 2, draw("     ")).unwrap()).unwrap();
+        let resize =
+            String::from_utf8(home.update((70, 22), 2, draw("     "), false).unwrap()).unwrap();
         assert!(resize.contains("Editor"));
     }
 

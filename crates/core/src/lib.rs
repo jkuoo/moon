@@ -3,6 +3,7 @@
 
 pub mod config;
 pub mod gguf;
+pub mod image;
 pub mod server;
 pub mod profiles;
 pub mod strata;

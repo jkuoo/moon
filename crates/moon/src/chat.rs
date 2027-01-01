@@ -1,3 +1,4 @@
+use crate::terminal::{ACCENT, DIM, clip, color};
 use crate::{Context, Engine, INTERRUPT, Result, V, bail, clean, json, short, word};
 use std::{
     env,
@@ -222,10 +223,55 @@ pub fn send(e: &mut Engine, id: &str, prompt: &str, queue: bool) -> Result<()> {
 // Read a bounded tail of the authoritative transcript. No local conversation
 // cache, no replay of prompts after transport errors, and no tool payload dumps.
 
+fn activity(items: &[V], writing: bool) -> &'static str {
+    let last = items.iter().rev().find(|m| m["role"] == "assistant");
+    let part = last.and_then(|m| m["parts"].as_array()).and_then(|parts| {
+        parts
+            .iter()
+            .rev()
+            .find(|p| matches!(word(p, "kind"), "tool" | "text" | "reasoning"))
+    });
+    match part {
+        Some(p) if p["kind"] == "tool" && p["resolved"] != true => match word(&p["call"], "kind") {
+            "exec" => "Running a command",
+            "readFile" => "Reading a file",
+            "writeFile" | "editFile" | "applyPatch" => "Editing files",
+            "search" | "glob" => "Searching files",
+            "webFetch" | "webSearch" => "Checking the web",
+            "todo" => "Updating tasks",
+            _ => "Using a tool",
+        },
+        Some(p) if p["kind"] == "text" && writing => "Writing",
+        _ => "Thinking",
+    }
+}
+
+// The engine can announce "working" before the new user message is visible.
+// An earlier assistant response must never be replayed as this turn's answer.
+fn turn<'a>(history: &'a [V], message: Option<&str>) -> Option<&'a [V]> {
+    let start = match message {
+        Some(mid) => history.iter().position(|m| m["id"] == mid)? + 1,
+        None => history
+            .iter()
+            .rposition(|m| m["role"] == "user")
+            .map_or(0, |i| i + 1),
+    };
+    let rest = &history[start..];
+    Some(
+        &rest[..rest
+            .iter()
+            .position(|m| m["role"] == "user")
+            .unwrap_or(rest.len())],
+    )
+}
+
 struct Progress {
     visible: bool,
+    cursor_hidden: bool,
     mode: String,
     animate: bool,
+    // While the live row is visible the cursor stays on it, never on a message.
+    previous_col: Option<usize>,
 }
 impl Progress {
     fn new() -> Self {
@@ -240,60 +286,119 @@ impl Progress {
         };
         Self {
             visible: false,
+            cursor_hidden: false,
             mode,
             animate: env::var_os("MOON_NO_ANIMATION").is_none(),
+            previous_col: None,
         }
     }
     fn clear(&mut self) {
         if self.visible {
-            eprint!("\x1b7\x1b[1B\r\x1b[2K\x1b8\x1b[?25h");
+            let back = self
+                .previous_col
+                .take()
+                .map_or_else(String::new, |n| format!("\x1b[1A\x1b[{}G", n + 1));
+            eprint!("\r\x1b[2K{back}");
             self.visible = false;
         }
     }
-    fn draw(&mut self, elapsed: Duration, body: &str, usage: &V, reported: Option<u64>) {
+    fn draw(
+        &mut self,
+        elapsed: Duration,
+        body: &str,
+        label: &str,
+        usage: &V,
+        reported: Option<u64>,
+    ) {
         use unicode_width::UnicodeWidthStr;
         if self.mode == "off" {
             return;
         }
+        let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
+        let w = width.saturating_sub(2) as usize;
+        if w < 10 || height < 3 {
+            return;
+        }
         let phase = if self.animate {
-            elapsed.as_millis() as usize / 320 % 8
+            elapsed.as_millis() as usize / 100 % 8
         } else {
             3
         };
-        let icon = ["⡀", "⣄", "⣦", "⣶", "⣿", "⣶", "⣤", "⣀"][phase];
-        let mut s = format!("{icon}  {:.1}s", elapsed.as_secs_f32());
+        let icon = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"][phase];
+        let main = clip(label, w - 2);
+        let mut details = format!("  ·  {:.1}s", elapsed.as_secs_f32());
         if self.mode == "full" {
+            let seconds = elapsed.as_secs_f64().max(0.01);
             if let Some(n) = reported {
-                s += &format!(
-                    "  ·  {:.1} tok/s",
-                    n as f64 / elapsed.as_secs_f64().max(0.01)
-                );
+                details += &format!("  ·  {:.1} tok/s", n as f64 / seconds);
             } else if !body.is_empty() {
-                s += &format!(
+                details += &format!(
                     "  ·  ~{:.1} tok/s",
-                    body.chars().count() as f64 / 4. / elapsed.as_secs_f64().max(0.01)
+                    body.chars().count() as f64 / 4. / seconds
                 );
             }
             if let Some(n) = usage["tokens"].as_u64() {
-                s += &format!("  ·  {n} context");
-                if let Some(w) = usage["window"].as_u64().filter(|w| *w > 0) {
-                    s += &format!(" ({:.0}%)", n as f64 * 100. / w as f64)
+                details += &format!("  ·  {n} context");
+                if let Some(total) = usage["window"].as_u64().filter(|n| *n > 0) {
+                    details += &format!(" ({:.0}%)", n as f64 * 100. / total as f64)
                 }
             }
         }
-        let width = crossterm::terminal::size()
-            .map(|v| v.0 as usize)
-            .unwrap_or(80);
-        let col = body.rsplit('\n').next().unwrap_or("").width() % width.max(1);
-        if width > s.width() + 1 {
-            eprint!("\x1b[?25l\r\n{s}\r\x1b[1A\x1b[{}G", col + 1);
-            self.visible = true;
+        let mut start = "";
+        if !self.visible {
+            let last = body.rsplit('\n').next().unwrap_or("");
+            if !last.is_empty() {
+                // Windows reports the actual cell after tabs, wide glyphs and
+                // wrapping. Avoid cursor queries on Unix, where they read stdin.
+                #[cfg(windows)]
+                let Ok((column, _)) = crossterm::cursor::position() else {
+                    return;
+                };
+                #[cfg(windows)]
+                let col = column as usize;
+                #[cfg(not(windows))]
+                let col = if last.contains('\t') {
+                    return;
+                } else {
+                    last.width() + if body.contains('\n') { 0 } else { 2 }
+                };
+                if col > w {
+                    return;
+                }
+                self.previous_col = Some(col);
+                start = "\r\n";
+            }
         }
+        if !self.cursor_hidden {
+            eprint!("\x1b[?25l");
+            self.cursor_hidden = true;
+        }
+        let mut space = w.saturating_sub(main.width() + 2);
+        let mut suffix = String::new();
+        for segment in details.split("  ·  ").skip(1) {
+            let len = segment.width() + 5;
+            if len > space {
+                break;
+            }
+            space -= len;
+            suffix.push_str("  ·  ");
+            suffix.push_str(segment);
+        }
+        eprint!(
+            "{start}\r{} {}{}\x1b[K",
+            color(icon, ACCENT),
+            color(&main, ACCENT),
+            color(&suffix, DIM)
+        );
+        self.visible = true;
     }
 }
 impl Drop for Progress {
     fn drop(&mut self) {
-        self.clear()
+        self.clear();
+        if self.cursor_hidden {
+            eprint!("\x1b[?25h");
+        }
     }
 }
 
@@ -302,7 +407,8 @@ pub fn follow(e: &mut Engine, id: &str, baseline: V, message: Option<&str>) -> R
     let mut printed = String::new();
     let mut progress = Progress::new();
     let mut active = false;
-    let mut last_tool = String::new();
+    let mut seen = message.is_none();
+    let mut window = 12;
     INTERRUPT.store(false, Ordering::SeqCst);
     loop {
         if INTERRUPT.swap(false, Ordering::SeqCst) {
@@ -311,41 +417,35 @@ pub fn follow(e: &mut Engine, id: &str, baseline: V, message: Option<&str>) -> R
             return Ok(());
         }
         let live = session(e, id)?;
-        let snapshot = e.call(
-            "WatchDocMessages",
-            json!({"chatId":id,"window":{"limit":12}}),
-        )?;
+        let snapshot = loop {
+            let snapshot = e.call(
+                "WatchDocMessages",
+                json!({"chatId":id,"window":{"limit":window}}),
+            )?;
+            // A long turn may outgrow the default tail. Expand only after
+            // observing its anchor, never just because a chat has old history.
+            if seen
+                && window < 1536
+                && snapshot["reset"]
+                    .as_array()
+                    .is_some_and(|rows| rows.len() >= window && turn(rows, message).is_none())
+            {
+                window *= 2;
+                continue;
+            }
+            break snapshot;
+        };
         let history = snapshot["reset"]
             .as_array()
             .context("Chat history unavailable")?;
-        progress.clear();
         let state = word(&live, "status");
+        let current = turn(history, message);
+        seen |= current.is_some();
         active |= state == "working" || (live != baseline && live != V::Null);
-        let from = message
-            .and_then(|mid| history.iter().position(|m| m["id"] == mid))
-            .map(|i| i + 1);
-        let start_at = from.unwrap_or_else(|| {
-            history
-                .iter()
-                .rposition(|m| m["role"] == "user")
-                .map_or(0, |i| i + 1)
-        });
-        let items = &history[start_at..];
-        if active || from.is_some() || (message.is_none() && baseline.is_null()) {
+        let items = current.unwrap_or_default();
+        if current.is_some() && (active || message.is_some() || baseline.is_null()) {
             let mut reply = String::new();
             for m in items.iter().filter(|m| m["role"] == "assistant") {
-                for p in m["parts"].as_array().into_iter().flatten() {
-                    if p["kind"] == "tool"
-                        && !p["resolved"].as_bool().unwrap_or(false)
-                        && p["id"] != last_tool
-                    {
-                        last_tool = word(p, "id").to_owned();
-                        eprintln!(
-                            "  · {}",
-                            short(p["call"]["name"].as_str().unwrap_or("Using a tool"), 60)
-                        );
-                    }
-                }
                 let t = text(m);
                 if !t.is_empty() {
                     if !reply.is_empty() {
@@ -354,15 +454,21 @@ pub fn follow(e: &mut Engine, id: &str, baseline: V, message: Option<&str>) -> R
                     reply.push_str(&t)
                 }
             }
-            if let Some(tail) = reply.strip_prefix(&printed) {
-                print!("{tail}");
+            if !reply.is_empty() && !printed.starts_with(&reply) {
+                progress.clear();
+                if printed.is_empty() && progress.mode != "off" {
+                    print!("{} ", color("●", ACCENT));
+                }
+                if let Some(tail) = reply.strip_prefix(&printed) {
+                    print!("{tail}");
+                } else {
+                    print!("\n{reply}");
+                }
                 io::stdout().flush()?;
-            } else if !reply.is_empty() {
-                print!("\n{reply}");
-                io::stdout().flush()?;
+                printed = reply;
             }
-            printed = reply;
             if state == "awaitingInput" {
+                progress.clear();
                 println!();
                 if let Some(input) = pending(history) {
                     question(input)
@@ -375,6 +481,7 @@ pub fn follow(e: &mut Engine, id: &str, baseline: V, message: Option<&str>) -> R
                 m["role"] == "assistant" && matches!(word(m, "status"), "complete" | "aborted")
             });
             if state != "working" && (active || done || message.is_none() && baseline.is_null()) {
+                progress.clear();
                 println!();
                 if state == "errored" {
                     bail!("The turn failed. Check the conversation in Moon.")
@@ -382,21 +489,73 @@ pub fn follow(e: &mut Engine, id: &str, baseline: V, message: Option<&str>) -> R
                 return Ok(());
             }
         }
-        if !active && start.elapsed() > Duration::from_secs(25) {
+        if current.is_none() && state == "errored" && live != baseline {
+            bail!("The turn failed. Check the conversation in Moon.")
+        }
+        if seen && current.is_none() && state != "working" {
+            bail!("The conversation changed. Check /history for the latest reply.")
+        }
+        if (!active || !seen) && start.elapsed() > Duration::from_secs(25) {
             bail!("No new turn appeared. Check /history before retrying.")
         }
         let count = items
             .iter()
             .filter_map(|m| m["outputTokens"].as_u64())
             .reduce(u64::saturating_add);
-        progress.draw(start.elapsed(), &printed, &snapshot["contextUsage"], count);
-        thread::sleep(Duration::from_millis(320));
+        let label = activity(items, !printed.is_empty());
+        // Animate the live row without polling the engine more frequently.
+        let frames = if progress.animate && progress.mode != "off" {
+            3
+        } else {
+            1
+        };
+        for _ in 0..frames {
+            progress.draw(
+                start.elapsed(),
+                &printed,
+                label,
+                &snapshot["contextUsage"],
+                count,
+            );
+            thread::sleep(Duration::from_millis(315 / frames));
+            if INTERRUPT.load(Ordering::SeqCst) {
+                break;
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_turn_never_replays_the_previous_answer_or_the_next_request() {
+        let rows = [
+            json!({"role":"user","id":"before"}),
+            json!({"role":"assistant","id":"a"}),
+            json!({"role":"user","id":"now"}),
+            json!({"role":"assistant","id":"b"}),
+            json!({"role":"user","id":"queued"}),
+        ];
+        assert!(turn(&rows[..2], Some("now")).is_none());
+        assert!(turn(&rows[..3], Some("now")).unwrap().is_empty());
+        assert_eq!(turn(&rows, Some("now")).unwrap(), &rows[3..4]);
+        assert_eq!(turn(&rows[..4], None).unwrap(), &rows[3..4]);
+    }
+
+    #[test]
+    fn activity_only_describes_the_latest_step() {
+        let mut rows = [
+            json!({"role":"assistant","parts":[{"kind":"reasoning","text":"hidden"},
+            {"kind":"tool","call":{"kind":"exec","command":"private"}}]}),
+        ];
+        assert_eq!(activity(&rows, false), "Running a command");
+        rows[0]["parts"][1]["resolved"] = json!(true);
+        assert_eq!(activity(&rows, false), "Thinking");
+        rows[0]["parts"][1] = json!({"kind":"text","text":"hi"});
+        assert_eq!(activity(&rows, true), "Writing");
+    }
 
     #[test]
     fn resume_rejects_ambiguous_titles_and_prefixes() {

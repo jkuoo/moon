@@ -18,6 +18,8 @@ function M.run()
     if not s.managed or s.busy or s.restarting then return end
     if s.ready then
         ui.invoke("moon.update_restart")
+    elseif s.available and s.enabled then
+        ui.invoke("moon.update_check")
     elseif s.available then
         ui.invoke("moon.update_manual")
     end
@@ -60,6 +62,7 @@ function M.button(size: number): Node
         local s = release:get()
         if s.restarting then return "Preparing to restart…" end
         if s.ready then return "Restart to update to Moon " .. (s.version or "") end
+        if s.busy then return "Downloading and verifying Moon…" end
         return "Download Moon update"
     end
     return ui.show(M.visible, function(): Node
@@ -67,7 +70,10 @@ function M.button(size: number): Node
             id="moon-update-button", label=label, tooltip=label, tooltip_side="bottom",
             w=size, h=size, tone="bar", on_click=M.run,
             disabled=function() return release:get().busy end,
-            ds.Icon { name="download", size=16, color="$accent" },
+            ds.Icon {
+                name=function() return if release:get().ready then "restart" else "download" end,
+                size=16, color="#49CE88",
+            },
         }
     end)
 end

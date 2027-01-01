@@ -842,6 +842,9 @@ pub fn start(cfg: &Config) -> Result<Started> {
         bail!(problem);
     }
     let lock = ControlLock::acquire()?;
+    if cfg.provider.is_local() {
+        crate::image::release()?;
+    }
     if cfg.server.engine == "strata" {
         if !processes().is_empty() {
             bail!("Stop the running llama.cpp server before starting Strata.");

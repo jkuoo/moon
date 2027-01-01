@@ -179,20 +179,28 @@ struct Turn<'a> {
     declined: HashSet<String>,
 }
 
+#[path = "image.rs"]
+pub(crate) mod image;
+
 async fn run(
     app: &Arc<App>,
     session: &Arc<Session>,
     params: &Value,
     token: &CancellationToken,
 ) -> Result<Value, RpcError> {
-    let _lease = rh_core::profiles::inference().map_err(|e| RpcError::internal(e.to_string()))?;
+    let image_model = rh_core::image::selected(&session.state.lock().await.model);
+    let _lease = if image_model {
+        rh_core::profiles::switching()
+    } else {
+        rh_core::profiles::inference()
+    }.map_err(|e| RpcError::internal(e.to_string()))?;
     let cfg = Config::load()
         .map_err(|e| RpcError::internal(format!("The settings file could not be read: {e:#}")))?;
     let st = {
         let mut state = session.state.lock().await;
         // A local model change keeps the same ACP session and history.
         // Never forward an old session's alias to a new single-model server.
-        if cfg.provider.is_local() && !cfg.server.model_path.is_empty() && !cfg.provider.model.is_empty() {
+        if !image_model && cfg.provider.is_local() && !cfg.server.model_path.is_empty() && !cfg.provider.model.is_empty() {
             state.model = cfg.provider.model.clone();
             if !cfg.provider.reasoning_levels.contains(&state.effort) {
                 state.effort = session::default_effort(&cfg.provider.reasoning_levels);
@@ -216,7 +224,7 @@ async fn run(
         return Err(RpcError::invalid_params("The message was empty."));
     }
 
-    let compacting = text.trim() == "/compact";
+    let compacting = !image_model && text.trim() == "/compact";
     if !compacting {
         if turn.st.first_request.is_empty() {
             turn.st.first_request = context::clip_middle(&text, 3000);
@@ -241,7 +249,10 @@ async fn run(
     let size_now = turn.st.used_tokens.max(turn.estimate(overhead_chars(&turn.st, &turn.cfg)));
     let _working = begin_tally(session, &turn.st, &turn.cfg, size_now);
 
-    let outcome = if compacting {
+    let outcome = if image_model && turn.cfg.provider.is_local() {
+        turn.sync().await;
+        image::run(&mut turn, text.trim()).await
+    } else if compacting {
         turn.compact_command().await
     } else {
         turn.sync().await;
